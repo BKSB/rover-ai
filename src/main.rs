@@ -1,9 +1,15 @@
 const TIME_STEP_MS: u64 = 32;
 const STEP_COUNT: u64 = 10;
-const WHEEL_RADIUS_M: f64 = 0.05;
+const WHEEL_RADIUS_M: f64 = 0.02;
 const ACCELERATION_M_S2: f64 = 8.0;
-const MAX_SPEED_M_S: f64 = 2.0;
+const MAX_SPEED_M_S: f64 = 0.125;
+/// Limite moteur par roue, dérivée de `MAX_SPEED_M_S` pour n'avoir qu'une source de vérité.
+const MAX_WHEEL_ANGULAR_SPEED_RAD_S: f64 = MAX_SPEED_M_S / WHEEL_RADIUS_M;
 const MS_PER_S: f64 = 1000.0;
+const TRACK_WIDTH_M: f64 = 0.3;
+const TURN_LINEAR_SPEED_M_S: f64 = 1.0;
+/// > 0 = virage à gauche (voir `differential_wheel_speeds`).
+const TURN_ANGULAR_SPEED_RAD_S: f64 = 1.0;
 
 fn ms_to_s(ms: u64) -> f64 {
     ms as f64 / MS_PER_S
@@ -26,14 +32,53 @@ fn next_speed(speed_m_s: f64, acceleration_m_s2: f64, dt_s: f64, max_speed_m_s: 
     clamp_speed(speed_m_s + acceleration_m_s2 * dt_s, max_speed_m_s)
 }
 
+/// Vrai si `value` est finie et strictement positive (faux pour NaN, ±∞, 0 et négatifs).
+fn is_finite_positive(value: f64) -> bool {
+    value.is_finite() && value > 0.0
+}
+
 /// Vitesse angulaire de la roue en rad/s, ou None si le rayon n'est pas fini et > 0.
 // Dette : seul le rayon est validé, une vitesse linéaire NaN donne Some(NaN).
 fn wheel_angular_velocity(linear_speed_m_s: f64, wheel_radius_m: f64) -> Option<f64> {
-    if wheel_radius_m.is_finite() && wheel_radius_m > 0.0 {
+    if is_finite_positive(wheel_radius_m) {
         Some(linear_speed_m_s / wheel_radius_m)
     } else {
         None
     }
+}
+
+/// Vitesses linéaires (gauche, droite) en m/s d'un robot à entraînement différentiel,
+/// ou None si l'entraxe n'est pas fini et > 0.
+/// Convention : `angular_speed_rad_s` > 0 = rotation anti-horaire (virage à gauche).
+fn differential_wheel_speeds(
+    linear_speed_m_s: f64,
+    angular_speed_rad_s: f64,
+    track_width_m: f64,
+) -> Option<(f64, f64)> {
+    if !is_finite_positive(track_width_m) {
+        return None;
+    }
+    let half_diff_m_s = angular_speed_rad_s * track_width_m / 2.0;
+    Some((
+        linear_speed_m_s - half_diff_m_s,
+        linear_speed_m_s + half_diff_m_s,
+    ))
+}
+
+/// Ramène les vitesses (gauche, droite) dans [-|max|, |max|] en les multipliant par
+/// un même facteur : leur rapport, donc le rayon du virage, est conservé.
+/// Renvoie (0.0, 0.0) si une valeur n'est pas finie ou si `max_rad_s` est NaN (arrêt par sécurité).
+fn limit_wheel_speeds(left_rad_s: f64, right_rad_s: f64, max_rad_s: f64) -> (f64, f64) {
+    if !left_rad_s.is_finite() || !right_rad_s.is_finite() || max_rad_s.is_nan() {
+        return (0.0, 0.0);
+    }
+    let limit = max_rad_s.abs();
+    let fastest = left_rad_s.abs().max(right_rad_s.abs());
+    if fastest <= limit {
+        return (left_rad_s, right_rad_s);
+    }
+    let scale = limit / fastest;
+    (left_rad_s * scale, right_rad_s * scale)
 }
 
 fn main() {
@@ -52,6 +97,32 @@ fn main() {
                 step, time_s, WHEEL_RADIUS_M
             ),
         }
+    }
+
+    let Some((left_speed_m_s, right_speed_m_s)) = differential_wheel_speeds(
+        TURN_LINEAR_SPEED_M_S,
+        TURN_ANGULAR_SPEED_RAD_S,
+        TRACK_WIDTH_M,
+    ) else {
+        println!(
+            "virage ERREUR : vitesses des roues non calculables, entraxe invalide ({} m)",
+            TRACK_WIDTH_M
+        );
+        return;
+    };
+    match (
+        wheel_angular_velocity(left_speed_m_s, WHEEL_RADIUS_M),
+        wheel_angular_velocity(right_speed_m_s, WHEEL_RADIUS_M),
+    ) {
+        (Some(left_rad_s), Some(right_rad_s)) => {
+            let (left_rad_s, right_rad_s) =
+                limit_wheel_speeds(left_rad_s, right_rad_s, MAX_WHEEL_ANGULAR_SPEED_RAD_S);
+            println!("virage gauche {:.2} droite {:.2}", left_rad_s, right_rad_s);
+        }
+        _ => println!(
+            "virage ERREUR : vitesse angulaire non calculable, rayon de roue invalide ({} m)",
+            WHEEL_RADIUS_M
+        ),
     }
 }
 
@@ -158,5 +229,78 @@ mod tests {
     #[test]
     fn wheel_angular_velocity_infinite_radius() {
         assert_eq!(None, wheel_angular_velocity(0.5, f64::INFINITY));
+    }
+
+    const TRACK_WIDTH_M_TEST: f64 = 0.3;
+
+    #[test]
+    fn differential_wheel_speeds_straight_line_equal_speeds() {
+        let (left, right) = differential_wheel_speeds(1.0, 0.0, TRACK_WIDTH_M_TEST)
+            .expect("un entraxe valide doit donner Some");
+        assert_close(1.0, left);
+        assert_close(left, right);
+    }
+    #[test]
+    fn differential_wheel_speeds_spin_in_place_opposite_speeds() {
+        let (left, right) = differential_wheel_speeds(0.0, 2.0, TRACK_WIDTH_M_TEST)
+            .expect("un entraxe valide doit donner Some");
+        // ω · entraxe / 2 = 2.0 · 0.3 / 2 = 0.3 m/s
+        assert_close(0.3, right);
+        assert_close(-right, left);
+    }
+    #[test]
+    fn differential_wheel_speeds_left_turn_right_wheel_faster() {
+        // Convention : ω > 0 = rotation anti-horaire = virage à gauche.
+        let (left, right) = differential_wheel_speeds(1.0, 1.0, TRACK_WIDTH_M_TEST)
+            .expect("un entraxe valide doit donner Some");
+        assert!(
+            right > left,
+            "droite {right} devrait dépasser gauche {left}"
+        );
+    }
+    #[test]
+    fn differential_wheel_speeds_invalid_track_width() {
+        for track_width_m in [0.0, -0.3, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                None,
+                differential_wheel_speeds(1.0, 1.0, track_width_m),
+                "entraxe {track_width_m} devrait être refusé"
+            );
+        }
+    }
+
+    #[test]
+    fn limit_wheel_speeds_within_limit_unchanged() {
+        // Aucun calcul sous la limite : les valeurs sont renvoyées telles quelles.
+        assert_eq!((1.0, -2.0), limit_wheel_speeds(1.0, -2.0, 3.0));
+    }
+    #[test]
+    fn limit_wheel_speeds_saturated_keeps_ratio() {
+        // La roue la plus rapide (8.0) est ramenée à 2.0, l'autre suit avec le même facteur.
+        let (left, right) = limit_wheel_speeds(4.0, 8.0, 2.0);
+        assert_close(2.0, right);
+        assert_close(1.0, left);
+    }
+    #[test]
+    fn limit_wheel_speeds_spin_in_place_symmetric() {
+        let (left, right) = limit_wheel_speeds(-10.0, 10.0, 5.0);
+        assert_close(-5.0, left);
+        assert_close(5.0, right);
+    }
+    #[test]
+    fn limit_wheel_speeds_invalid_input_stops() {
+        let cases = [
+            (f64::NAN, 1.0, 5.0),
+            (1.0, f64::INFINITY, 5.0),
+            (f64::NEG_INFINITY, 1.0, 5.0),
+            (1.0, 1.0, f64::NAN),
+        ];
+        for (left, right, max) in cases {
+            assert_eq!(
+                (0.0, 0.0),
+                limit_wheel_speeds(left, right, max),
+                "({left}, {right}, max {max}) devrait arrêter le robot"
+            );
+        }
     }
 }
