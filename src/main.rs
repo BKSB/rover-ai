@@ -1,7 +1,14 @@
 mod webots_ffi;
 
+use std::ffi::c_int;
+
 const TIME_STEP_MS: u64 = 32;
-const STEP_COUNT: u64 = 10;
+/// Durée simulée minimale entre deux lignes affichées par la boucle.
+const LOG_PERIOD_MS: u64 = 1000;
+/// Arrondi au-dessus : jamais plus d'une ligne par `LOG_PERIOD_MS` simulée.
+const STEPS_PER_LOG: u64 = LOG_PERIOD_MS.div_ceil(TIME_STEP_MS);
+/// Valeur renvoyée par `wb_robot_step` quand Webots demande l'arrêt du contrôleur.
+const WEBOTS_TERMINATION: c_int = -1;
 const WHEEL_RADIUS_M: f64 = 0.02;
 const ACCELERATION_M_S2: f64 = 0.45;
 #[allow(clippy::approx_constant)]
@@ -114,18 +121,31 @@ fn print_turn() {
 }
 
 fn main() {
+    // Avant wb_robot_init : un échec ici ne laisse pas l'API Webots sans cleanup.
+    let time_step_ms =
+        c_int::try_from(TIME_STEP_MS).expect("TIME_STEP_MS doit tenir dans un c_int");
+
     // SAFETY : premier appel à l'API Webots, une seule fois, avant tout autre appel wb_*.
     unsafe { webots_ffi::wb_robot_init() };
 
+    print_turn();
+
     let dt_s = ms_to_s(TIME_STEP_MS);
     let mut speed_m_s = 0.0;
+    let mut step: u64 = 0;
 
-    for step in 1..=STEP_COUNT {
+    // SAFETY : appelé après wb_robot_init et avant wb_robot_cleanup, depuis un seul thread.
+    while unsafe { webots_ffi::wb_robot_step(time_step_ms) } != WEBOTS_TERMINATION {
+        step += 1;
         speed_m_s = next_speed(speed_m_s, ACCELERATION_M_S2, dt_s, MAX_SPEED_M_S);
+
+        if !step.is_multiple_of(STEPS_PER_LOG) {
+            continue;
+        }
         let time_s = ms_to_s(step * TIME_STEP_MS);
         match wheel_angular_velocity(speed_m_s, WHEEL_RADIUS_M) {
             Some(angular_velocity_rad_s) => {
-                println!("{} {:.2} {:.2}", step, time_s, angular_velocity_rad_s)
+                println!("{} {:.2} {:.2}", step, time_s, angular_velocity_rad_s);
             }
             None => println!(
                 "{} {:.2} ERREUR : vitesse angulaire non calculable, rayon de roue invalide ({} m)",
@@ -133,8 +153,6 @@ fn main() {
             ),
         }
     }
-
-    print_turn();
 
     // SAFETY : dernier appel à l'API Webots, après wb_robot_init et une seule fois.
     unsafe { webots_ffi::wb_robot_cleanup() };
