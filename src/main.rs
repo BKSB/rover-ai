@@ -1,12 +1,15 @@
+mod webots_ffi;
+
 const TIME_STEP_MS: u64 = 32;
 const STEP_COUNT: u64 = 10;
 const WHEEL_RADIUS_M: f64 = 0.02;
-const ACCELERATION_M_S2: f64 = 8.0;
-const MAX_SPEED_M_S: f64 = 0.125;
-/// Limite moteur par roue, dérivée de `MAX_SPEED_M_S` pour n'avoir qu'une source de vérité.
-const MAX_WHEEL_ANGULAR_SPEED_RAD_S: f64 = MAX_SPEED_M_S / WHEEL_RADIUS_M;
+const ACCELERATION_M_S2: f64 = 0.45;
+#[allow(clippy::approx_constant)]
+const MAX_WHEEL_ANGULAR_SPEED_RAD_S: f64 = 6.28;
+const MAX_SPEED_M_S: f64 = MAX_WHEEL_ANGULAR_SPEED_RAD_S * WHEEL_RADIUS_M;
 const MS_PER_S: f64 = 1000.0;
-const TRACK_WIDTH_M: f64 = 0.3;
+
+const TRACK_WIDTH_M: f64 = 0.052;
 const TURN_LINEAR_SPEED_M_S: f64 = 1.0;
 /// > 0 = virage à gauche (voir `differential_wheel_speeds`).
 const TURN_ANGULAR_SPEED_RAD_S: f64 = 1.0;
@@ -81,24 +84,8 @@ fn limit_wheel_speeds(left_rad_s: f64, right_rad_s: f64, max_rad_s: f64) -> (f64
     (left_rad_s * scale, right_rad_s * scale)
 }
 
-fn main() {
-    let dt_s = ms_to_s(TIME_STEP_MS);
-    let mut speed_m_s = 0.0;
-
-    for step in 1..=STEP_COUNT {
-        speed_m_s = next_speed(speed_m_s, ACCELERATION_M_S2, dt_s, MAX_SPEED_M_S);
-        let time_s = ms_to_s(step * TIME_STEP_MS);
-        match wheel_angular_velocity(speed_m_s, WHEEL_RADIUS_M) {
-            Some(angular_velocity_rad_s) => {
-                println!("{} {:.2} {:.2}", step, time_s, angular_velocity_rad_s)
-            }
-            None => println!(
-                "{} {:.2} ERREUR : vitesse angulaire non calculable, rayon de roue invalide ({} m)",
-                step, time_s, WHEEL_RADIUS_M
-            ),
-        }
-    }
-
+/// Affiche la vitesse angulaire de chaque roue pour le virage de démonstration.
+fn print_turn() {
     let Some((left_speed_m_s, right_speed_m_s)) = differential_wheel_speeds(
         TURN_LINEAR_SPEED_M_S,
         TURN_ANGULAR_SPEED_RAD_S,
@@ -124,6 +111,33 @@ fn main() {
             WHEEL_RADIUS_M
         ),
     }
+}
+
+fn main() {
+    // SAFETY : premier appel à l'API Webots, une seule fois, avant tout autre appel wb_*.
+    unsafe { webots_ffi::wb_robot_init() };
+
+    let dt_s = ms_to_s(TIME_STEP_MS);
+    let mut speed_m_s = 0.0;
+
+    for step in 1..=STEP_COUNT {
+        speed_m_s = next_speed(speed_m_s, ACCELERATION_M_S2, dt_s, MAX_SPEED_M_S);
+        let time_s = ms_to_s(step * TIME_STEP_MS);
+        match wheel_angular_velocity(speed_m_s, WHEEL_RADIUS_M) {
+            Some(angular_velocity_rad_s) => {
+                println!("{} {:.2} {:.2}", step, time_s, angular_velocity_rad_s)
+            }
+            None => println!(
+                "{} {:.2} ERREUR : vitesse angulaire non calculable, rayon de roue invalide ({} m)",
+                step, time_s, WHEEL_RADIUS_M
+            ),
+        }
+    }
+
+    print_turn();
+
+    // SAFETY : dernier appel à l'API Webots, après wb_robot_init et une seule fois.
+    unsafe { webots_ffi::wb_robot_cleanup() };
 }
 
 #[cfg(test)]
