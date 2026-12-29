@@ -1,5 +1,7 @@
 //! Commandes de haut niveau et leur validation, avant toute conversion en vitesses de roues.
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     MAX_GRIP_WHEEL_SPEED_RAD_S, MAX_SPEED_M_S, TIME_STEP_MS, TRACK_WIDTH_M, WHEEL_RADIUS_M,
 };
@@ -19,7 +21,8 @@ const MIN_DURATION_MS: u64 = TIME_STEP_MS;
 const MAX_DURATION_MS: u64 = 4000;
 
 /// Ce qu'on demande au robot de faire.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Avance (`linear_speed_m_s` > 0) ou recule, en tournant à gauche si
     /// `angular_speed_rad_s` > 0. Le robot s'arrête seul après `duration_ms`, arrondie au pas
@@ -33,7 +36,8 @@ pub enum Command {
 }
 
 /// Cause du refus d'une commande. Les limites portent sur la valeur absolue de la vitesse.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
 pub enum RejectReason {
     LinearSpeedNotFinite,
     AngularSpeedNotFinite,
@@ -54,10 +58,15 @@ pub enum RejectReason {
     AlreadyMoving {
         remaining_ms: u64,
     },
+    /// Le message n'a pas pu être lu, donc aucune commande n'a été examinée.
+    InvalidMessage {
+        detail: String,
+    },
 }
 
 /// Ce qui a mis fin à une commande avant son terme.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InterruptReason {
     ObstacleAhead,
     InvalidReading,
@@ -66,7 +75,8 @@ pub enum InterruptReason {
 
 /// Fin d'une commande : chaque commande reçue en produit exactement une.
 /// `executed_ms` est la durée réellement exécutée, un multiple du pas de simulation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
 pub enum CommandOutcome {
     Completed {
         executed_ms: u64,
@@ -183,20 +193,24 @@ mod tests {
     #[test]
     fn angular_speed_is_limited() {
         let max_rad_s = MAX_ANGULAR_SPEED_RAD_S;
-        let reason = RejectReason::AngularSpeedTooHigh { max_rad_s };
         for direction in [1.0, -1.0] {
             assert_accepted(move_at(0.0, direction * max_rad_s));
-            assert_rejected(reason, move_at(0.0, direction * max_rad_s.next_up()));
+            assert_rejected(
+                RejectReason::AngularSpeedTooHigh { max_rad_s },
+                move_at(0.0, direction * max_rad_s.next_up()),
+            );
         }
     }
 
     #[test]
     fn linear_speed_is_limited() {
         let max_m_s = MAX_SPEED_M_S;
-        let reason = RejectReason::LinearSpeedTooHigh { max_m_s };
         for direction in [1.0, -1.0] {
             assert_accepted(move_at(direction * max_m_s, 0.0));
-            assert_rejected(reason, move_at(direction * max_m_s.next_up(), 0.0));
+            assert_rejected(
+                RejectReason::LinearSpeedTooHigh { max_m_s },
+                move_at(direction * max_m_s.next_up(), 0.0),
+            );
         }
     }
 

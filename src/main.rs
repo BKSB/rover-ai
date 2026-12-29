@@ -1,5 +1,10 @@
 mod command;
 mod executor;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "pas encore branché sur un canal")
+)]
+mod protocol;
 mod webots_ffi;
 
 use std::ffi::{CStr, c_int};

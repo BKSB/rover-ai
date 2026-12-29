@@ -4,3 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+# float_roundtrip : sans elle, une limite annoncée puis renvoyée par l'agent est parfois relue
+# un cran trop haut, donc refusée.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

@@ -205,9 +205,10 @@ mod tests {
     fn rejected_command_changes_nothing() {
         let command = move_during(0);
         let reason = validate_command(command).expect_err("une durée nulle doit être refusée");
+        let rejected = CommandOutcome::Rejected(reason);
         for execution in [Execution::Idle, moving(3)] {
             assert_eq!(
-                (execution, Some(CommandOutcome::Rejected(reason))),
+                (execution, Some(rejected.clone())),
                 receive_command(execution, command)
             );
         }
