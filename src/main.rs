@@ -1,14 +1,12 @@
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "pas encore branché sur la boucle de contrôle")
-)]
 mod command;
+mod executor;
 mod webots_ffi;
 
-use std::f64::consts::PI;
 use std::ffi::{CStr, c_int};
 use std::process::ExitCode;
 
+use command::{Command, InterruptReason};
+use executor::{Execution, next_step, receive_command};
 use webots_ffi::WbDeviceTag;
 
 const TIME_STEP_MS: u64 = 32;
@@ -26,7 +24,6 @@ const RIGHT_MOTOR_NAME: &CStr = c"right wheel motor";
 const RIGHT_SENSOR_NAME: &CStr = c"ps0";
 const LEFT_SENSOR_NAME: &CStr = c"ps7";
 const WHEEL_RADIUS_M: f64 = 0.02;
-const ACCELERATION_M_S2: f64 = 0.45;
 #[allow(clippy::approx_constant)]
 const MAX_WHEEL_ANGULAR_SPEED_RAD_S: f64 = 6.28;
 /// Vitesse de roue la plus élevée mesurée sans patinage en rotation sur place dans Webots.
@@ -37,35 +34,42 @@ const MS_PER_S: f64 = 1000.0;
 /// Lecture de ps0 ou ps7 à partir de laquelle il y a un obstacle.
 /// Mesuré face au mur de l'arène : 67 ± 4 sans obstacle (max 80), environ 115 à 3 cm du corps.
 const OBSTACLE_THRESHOLD: f64 = 100.0;
-/// Assez lent pour que les roues ne patinent pas (voir le test du demi-tour).
-const U_TURN_DURATION_MS: u64 = 2000;
-const U_TURN_STEPS: u64 = U_TURN_DURATION_MS.div_ceil(TIME_STEP_MS);
-/// Calculée sur un nombre entier de pas, pour que la consigne totale soit de π.
-const U_TURN_ANGULAR_SPEED_RAD_S: f64 = PI / ms_to_s(U_TURN_STEPS * TIME_STEP_MS);
 
 /// Entraxe effectif, mesuré en rotation sur place dans Webots. L'entraxe mécanique est
 /// 0.052 m, mais avec cette valeur le robot ne tourne que de 166° au lieu de 180°.
 const TRACK_WIDTH_M: f64 = 0.0566;
 
+/// Programme de démonstration, en attendant les commandes de l'agent. Depuis le centre de
+/// l'arène, les résultats sont : terminée, terminée, rejetée, interrompue par le mur, puis
+/// terminée pour `Stop`.
+const DEMO_COMMANDS: [Command; 5] = [
+    Command::Move {
+        linear_speed_m_s: 0.1,
+        angular_speed_rad_s: 0.0,
+        duration_ms: 2000,
+    },
+    // Environ 90° à gauche.
+    Command::Move {
+        linear_speed_m_s: 0.0,
+        angular_speed_rad_s: 1.57,
+        duration_ms: 1000,
+    },
+    // Trop rapide : refusée.
+    Command::Move {
+        linear_speed_m_s: 0.5,
+        angular_speed_rad_s: 0.0,
+        duration_ms: 1000,
+    },
+    Command::Move {
+        linear_speed_m_s: 0.12,
+        angular_speed_rad_s: 0.0,
+        duration_ms: 4000,
+    },
+    Command::Stop,
+];
+
 const fn ms_to_s(ms: u64) -> f64 {
     ms as f64 / MS_PER_S
-}
-
-/// Limite la vitesse à l'intervalle [-|max|, |max|].
-/// Renvoie 0.0 si l'une des valeurs est NaN (arrêt par sécurité).
-fn clamp_speed(speed_m_s: f64, max_speed_m_s: f64) -> f64 {
-    if speed_m_s.is_nan() || max_speed_m_s.is_nan() {
-        return 0.0;
-    }
-    let limit = max_speed_m_s.abs();
-    speed_m_s.clamp(-limit, limit)
-}
-
-/// Vitesse après un pas d'accélération, limitée à `max_speed_m_s`.
-// Dette : quatre f64 à la suite, une inversion d'arguments passe à la compilation.
-// À traiter en Phase 2 avec des structs et des types dédiés.
-fn next_speed(speed_m_s: f64, acceleration_m_s2: f64, dt_s: f64, max_speed_m_s: f64) -> f64 {
-    clamp_speed(speed_m_s + acceleration_m_s2 * dt_s, max_speed_m_s)
 }
 
 /// Vrai si `value` est finie et strictement positive (faux pour NaN, ±∞, 0 et négatifs).
@@ -149,30 +153,12 @@ fn safety_verdict(readings: [f64; 2], threshold: f64) -> SafetyVerdict {
     }
 }
 
-/// Ce que fait le robot pendant un pas de simulation.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Motion {
-    Forward,
-    /// Rotation sur place ; `steps_left` compte le pas en cours.
-    UTurn {
-        steps_left: u64,
-    },
-    /// Immobile tant que les lectures sont invalides.
-    Stopped,
-}
-
-/// Mouvement du pas suivant. Un demi-tour commencé va au bout même si le mur est encore
-/// visible, mais une lecture invalide arrête le robot dans tous les cas.
-fn next_motion(motion: Motion, verdict: SafetyVerdict) -> Motion {
-    match (motion, verdict) {
-        (_, SafetyVerdict::InvalidReading) => Motion::Stopped,
-        (Motion::UTurn { steps_left }, _) if steps_left > 1 => Motion::UTurn {
-            steps_left: steps_left - 1,
-        },
-        (_, SafetyVerdict::ObstacleAhead) => Motion::UTurn {
-            steps_left: U_TURN_STEPS,
-        },
-        (_, SafetyVerdict::Clear) => Motion::Forward,
+/// Cause d'interruption à annoncer à l'agent quand le garde-fou corrige pour ce verdict.
+fn interrupt_reason(verdict: SafetyVerdict) -> Option<InterruptReason> {
+    match verdict {
+        SafetyVerdict::Clear => None,
+        SafetyVerdict::ObstacleAhead => Some(InterruptReason::ObstacleAhead),
+        SafetyVerdict::InvalidReading => Some(InterruptReason::InvalidReading),
     }
 }
 
@@ -310,10 +296,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let dt_s = ms_to_s(TIME_STEP_MS);
-    let mut speed_m_s = 0.0;
-    let mut motion = Motion::Forward;
-    let mut guard_was_active = false;
+    let mut commands = DEMO_COMMANDS.into_iter();
+    let mut execution = Execution::Idle;
+    let mut guard_correction = None;
     let mut step: u64 = 0;
 
     // SAFETY : appelé après wb_robot_init et avant wb_robot_cleanup, depuis un seul thread.
@@ -323,56 +308,40 @@ fn main() -> ExitCode {
 
         // SAFETY : appelé après wb_robot_step et avant wb_robot_cleanup, depuis un seul thread.
         let readings = unsafe { sensors.read() };
-        let previous_motion = motion;
         let verdict = safety_verdict(readings, OBSTACLE_THRESHOLD);
-        motion = next_motion(motion, verdict);
 
-        let stop_reason = match motion {
-            Motion::UTurn {
-                steps_left: U_TURN_STEPS,
-            } => Some("obstacle devant, demi-tour"),
-            Motion::Stopped if previous_motion != Motion::Stopped => Some("lecture invalide"),
-            _ => None,
-        };
-        let [ps0, ps7] = readings;
-        if let Some(reason) = stop_reason {
-            println!(
-                "{} {:.2} ARRÊT : {} (ps0 = {:.1}, ps7 = {:.1})",
-                step, time_s, reason, ps0, ps7
-            );
+        let mut outcome_on_receipt = None;
+        if execution == Execution::Idle
+            && let Some(command) = commands.next()
+        {
+            println!("{step} {time_s:.2} COMMANDE : {command:?}");
+            (execution, outcome_on_receipt) = receive_command(execution, command);
         }
-
-        // Hors marche avant, la vitesse retombe à 0 : le robot repart avec sa rampe d'accélération.
-        let angular_speed_rad_s;
-        (speed_m_s, angular_speed_rad_s) = match motion {
-            Motion::Forward => (
-                next_speed(speed_m_s, ACCELERATION_M_S2, dt_s, MAX_SPEED_M_S),
-                0.0,
-            ),
-            Motion::UTurn { .. } => (0.0, U_TURN_ANGULAR_SPEED_RAD_S),
-            Motion::Stopped => (0.0, 0.0),
-        };
+        let (next_execution, (linear_speed_m_s, angular_speed_rad_s), outcome) =
+            next_step(execution, guard_correction);
+        execution = next_execution;
+        for outcome in [outcome_on_receipt, outcome].into_iter().flatten() {
+            println!("{step} {time_s:.2} RÉSULTAT : {outcome:?}");
+        }
 
         // La limite absorbe l'arrondi : à pleine vitesse, le calcul donne 6.280000000000001 rad/s,
         // juste au-dessus du maxVelocity des moteurs (6.28).
-        let requested_rad_s = wheel_angular_speeds(speed_m_s, angular_speed_rad_s)
+        let requested_rad_s = wheel_angular_speeds(linear_speed_m_s, angular_speed_rad_s)
             .map(|(left, right)| limit_wheel_speeds(left, right, MAX_WHEEL_ANGULAR_SPEED_RAD_S));
         let wheel_speeds_rad_s =
             requested_rad_s.map(|(left, right)| guard_wheel_speeds(left, right, verdict));
 
-        // Une correction veut dire que la décision en amont était mauvaise : à signaler.
         let guard_is_active = wheel_speeds_rad_s != requested_rad_s;
+        guard_correction = None;
         if guard_is_active {
-            // Le robot n'avance plus : il devra repartir avec sa rampe d'accélération.
-            speed_m_s = 0.0;
-            if !guard_was_active {
-                println!(
-                    "{} {:.2} GARDE-FOU : {:?} corrigé, {:?} (ps0 = {:.1}, ps7 = {:.1})",
-                    step, time_s, motion, verdict, ps0, ps7
-                );
-            }
+            // L'exécuteur l'apprend au pas suivant et interrompt la commande.
+            guard_correction = interrupt_reason(verdict);
+            let [ps0, ps7] = readings;
+            println!(
+                "{} {:.2} GARDE-FOU : {:?} (ps0 = {:.1}, ps7 = {:.1})",
+                step, time_s, verdict, ps0, ps7
+            );
         }
-        guard_was_active = guard_is_active;
 
         let (left_rad_s, right_rad_s) = wheel_speeds_rad_s.unwrap_or((0.0, 0.0));
         // SAFETY : appelé après wb_robot_init et avant wb_robot_cleanup, depuis un seul thread.
@@ -415,67 +384,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn clamp_speed_under_max() {
-        let speed = 2.0;
-        let max_speed: f64 = 5.0;
-        assert_eq!(speed, clamp_speed(speed, max_speed));
-    }
-
-    #[test]
-    fn clamp_speed_above_max() {
-        let speed = 4.0;
-        let max_speed: f64 = 3.0;
-        assert_eq!(max_speed, clamp_speed(speed, max_speed));
-    }
-
-    #[test]
-    fn clamp_speed_eq_max() {
-        let speed = 4.0;
-        let max_speed: f64 = 4.0;
-        assert_eq!(max_speed, clamp_speed(speed, max_speed));
-    }
-
-    #[test]
-    fn clamp_speed_negative_below_min() {
-        let speed = -5.0;
-        let max_speed: f64 = 2.0;
-        let expected_speed: f64 = -2.0;
-        assert_eq!(expected_speed, clamp_speed(speed, max_speed));
-    }
-    #[test]
-    fn clamp_speed_negative_within_limit() {
-        let speed = -2.0;
-        let max_speed: f64 = 4.0;
-        assert_eq!(speed, clamp_speed(speed, max_speed));
-    }
-    #[test]
-    fn clamp_speed_nan() {
-        let speed = f64::NAN;
-        let max_speed: f64 = 4.0;
-        assert_eq!(0.0, clamp_speed(speed, max_speed));
-    }
-    #[test]
-    fn clamp_speed_negative_max_speed() {
-        // Un max négatif est traité comme sa valeur absolue : -3.0 → [-3.0, 3.0]
-        let max_speed: f64 = -3.0;
-        assert_eq!(3.0, clamp_speed(5.0, max_speed));
-        assert_eq!(-3.0, clamp_speed(-5.0, max_speed));
-        assert_eq!(1.0, clamp_speed(1.0, max_speed));
-    }
-    #[test]
-    fn clamp_speed_nan_max_speed() {
-        let speed = 2.0;
-        let max_speed = f64::NAN;
-        assert_eq!(0.0, clamp_speed(speed, max_speed));
-    }
-    #[test]
-    fn next_speed_accelerates_then_saturates() {
-        // Valeur calculée (multiplication par 0.05) : comparaison avec tolérance.
-        assert_close(0.5, next_speed(0.0, 10.0, 0.05, 2.0));
-        // Valeur saturée : copie exacte de la borne, l'égalité stricte est correcte.
-        assert_eq!(2.0, next_speed(1.9, 10.0, 0.05, 2.0));
-    }
     #[test]
     fn wheel_angular_velocity_valid_radius() {
         let linear_speed = 0.5;
@@ -583,18 +491,6 @@ mod tests {
         assert_close(MAX_WHEEL_ANGULAR_SPEED_RAD_S, left);
         assert_close(MAX_WHEEL_ANGULAR_SPEED_RAD_S, right);
     }
-    #[test]
-    fn u_turn_spins_left_in_place_without_slipping() {
-        let (left, right) = wheel_angular_speeds(0.0, U_TURN_ANGULAR_SPEED_RAD_S)
-            .expect("la géométrie du robot est valide");
-        assert_close(-right, left);
-        assert!(right > 0.0, "le demi-tour doit se faire vers la gauche");
-        assert!(
-            right <= MAX_GRIP_WHEEL_SPEED_RAD_S,
-            "à {right} rad/s, les roues patinent et l'angle n'est plus fiable"
-        );
-    }
-
     const THRESHOLD_TEST: f64 = 100.0;
     const FAR: f64 = 67.0;
     const NEAR: f64 = 150.0;
@@ -649,61 +545,21 @@ mod tests {
         );
     }
 
-    const NEW_U_TURN: Motion = Motion::UTurn {
-        steps_left: U_TURN_STEPS,
-    };
-    const LAST_U_TURN_STEP: Motion = Motion::UTurn { steps_left: 1 };
-
     #[test]
-    fn next_motion_clear_goes_forward() {
-        for motion in [Motion::Forward, Motion::Stopped, LAST_U_TURN_STEP] {
-            assert_eq!(
-                Motion::Forward,
-                next_motion(motion, SafetyVerdict::Clear),
-                "depuis {motion:?}"
-            );
+    fn interrupt_reason_reports_what_guard_reacts_to() {
+        for (verdict, reason) in [
+            (SafetyVerdict::Clear, None),
+            (
+                SafetyVerdict::ObstacleAhead,
+                Some(InterruptReason::ObstacleAhead),
+            ),
+            (
+                SafetyVerdict::InvalidReading,
+                Some(InterruptReason::InvalidReading),
+            ),
+        ] {
+            assert_eq!(reason, interrupt_reason(verdict));
         }
-    }
-    #[test]
-    fn next_motion_obstacle_starts_u_turn() {
-        for motion in [Motion::Forward, Motion::Stopped, LAST_U_TURN_STEP] {
-            assert_eq!(
-                NEW_U_TURN,
-                next_motion(motion, SafetyVerdict::ObstacleAhead),
-                "depuis {motion:?}"
-            );
-        }
-    }
-    #[test]
-    fn next_motion_u_turn_in_progress_ignores_obstacle() {
-        for verdict in [SafetyVerdict::Clear, SafetyVerdict::ObstacleAhead] {
-            assert_eq!(
-                Motion::UTurn { steps_left: 4 },
-                next_motion(Motion::UTurn { steps_left: 5 }, verdict),
-                "avec {verdict:?}"
-            );
-        }
-    }
-    #[test]
-    fn next_motion_invalid_reading_always_stops() {
-        for motion in [Motion::Forward, Motion::Stopped, NEW_U_TURN] {
-            assert_eq!(
-                Motion::Stopped,
-                next_motion(motion, SafetyVerdict::InvalidReading),
-                "depuis {motion:?}"
-            );
-        }
-    }
-    #[test]
-    fn u_turn_lasts_exactly_u_turn_steps() {
-        let mut motion = next_motion(Motion::Forward, SafetyVerdict::ObstacleAhead);
-        let mut steps = 0;
-        while motion != Motion::Forward {
-            steps += 1;
-            assert!(steps <= U_TURN_STEPS, "le demi-tour ne se termine pas");
-            motion = next_motion(motion, SafetyVerdict::Clear);
-        }
-        assert_eq!(U_TURN_STEPS, steps);
     }
 
     #[test]
@@ -735,6 +591,19 @@ mod tests {
             assert_eq!(
                 (left, right),
                 guard_wheel_speeds(left, right, SafetyVerdict::ObstacleAhead)
+            );
+        }
+    }
+    #[test]
+    fn spin_in_place_facing_obstacle_is_not_corrected() {
+        for angular_speed_rad_s in [0.3, 1.56, -1.56, 10.0] {
+            let (left, right) = wheel_angular_speeds(0.0, angular_speed_rad_s)
+                .expect("la géométrie du robot est valide");
+            let (left, right) = limit_wheel_speeds(left, right, MAX_WHEEL_ANGULAR_SPEED_RAD_S);
+            assert_eq!(
+                (left, right),
+                guard_wheel_speeds(left, right, SafetyVerdict::ObstacleAhead),
+                "{angular_speed_rad_s} rad/s"
             );
         }
     }

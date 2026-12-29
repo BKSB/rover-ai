@@ -22,7 +22,8 @@ const MAX_DURATION_MS: u64 = 4000;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     /// Avance (`linear_speed_m_s` > 0) ou recule, en tournant à gauche si
-    /// `angular_speed_rad_s` > 0. Le robot s'arrête après `duration_ms`, sauf nouvel ordre.
+    /// `angular_speed_rad_s` > 0. Le robot s'arrête seul après `duration_ms`, arrondie au pas
+    /// de simulation le plus proche.
     Move {
         linear_speed_m_s: f64,
         angular_speed_rad_s: f64,
@@ -49,6 +50,32 @@ pub enum RejectReason {
     DurationTooLong {
         max_ms: u64,
     },
+    /// Un déplacement est déjà en cours : attendre sa fin, ou envoyer `Stop` d'abord.
+    AlreadyMoving {
+        remaining_ms: u64,
+    },
+}
+
+/// Ce qui a mis fin à une commande avant son terme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InterruptReason {
+    ObstacleAhead,
+    InvalidReading,
+    StopRequested,
+}
+
+/// Fin d'une commande : chaque commande reçue en produit exactement une.
+/// `executed_ms` est la durée réellement exécutée, un multiple du pas de simulation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CommandOutcome {
+    Completed {
+        executed_ms: u64,
+    },
+    Interrupted {
+        reason: InterruptReason,
+        executed_ms: u64,
+    },
+    Rejected(RejectReason),
 }
 
 /// Vitesse linéaire au-delà de laquelle la roue extérieure au virage dépasserait la vitesse
@@ -59,6 +86,8 @@ fn max_linear_speed_m_s(angular_speed_rad_s: f64) -> f64 {
 
 /// Renvoie la commande telle quelle si le robot peut l'exécuter fidèlement, sinon la première
 /// cause de refus. Ne corrige jamais une commande.
+/// Limite connue : un virage rapide et serré (linéaire · angulaire au-delà d'environ
+/// 0.05 m/s²) est accepté, mais le robot patine et tourne moins que demandé.
 pub fn validate_command(command: Command) -> Result<Command, RejectReason> {
     match command {
         Command::Stop => {}
