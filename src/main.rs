@@ -1,3 +1,8 @@
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "pas encore branché sur la boucle de contrôle")
+)]
+mod command;
 mod webots_ffi;
 
 use std::f64::consts::PI;
@@ -24,6 +29,9 @@ const WHEEL_RADIUS_M: f64 = 0.02;
 const ACCELERATION_M_S2: f64 = 0.45;
 #[allow(clippy::approx_constant)]
 const MAX_WHEEL_ANGULAR_SPEED_RAD_S: f64 = 6.28;
+/// Vitesse de roue la plus élevée mesurée sans patinage en rotation sur place dans Webots.
+/// À 4 rad/s, le robot tourne déjà de moins de la moitié de l'angle commandé.
+const MAX_GRIP_WHEEL_SPEED_RAD_S: f64 = 2.55;
 const MAX_SPEED_M_S: f64 = MAX_WHEEL_ANGULAR_SPEED_RAD_S * WHEEL_RADIUS_M;
 const MS_PER_S: f64 = 1000.0;
 /// Lecture de ps0 ou ps7 à partir de laquelle il y a un obstacle.
@@ -400,7 +408,7 @@ mod tests {
     /// physique utile pour un rover.
     const SPEED_TOLERANCE: f64 = 1e-9;
 
-    fn assert_close(expected: f64, actual: f64) {
+    pub(crate) fn assert_close(expected: f64, actual: f64) {
         assert!(
             (expected - actual).abs() < SPEED_TOLERANCE,
             "attendu {expected}, obtenu {actual} (tolérance {SPEED_TOLERANCE})"
@@ -575,10 +583,6 @@ mod tests {
         assert_close(MAX_WHEEL_ANGULAR_SPEED_RAD_S, left);
         assert_close(MAX_WHEEL_ANGULAR_SPEED_RAD_S, right);
     }
-    /// Vitesse de roue la plus élevée mesurée sans patinage en rotation sur place dans Webots.
-    /// À 4 rad/s, le robot tourne déjà de moins de la moitié de l'angle commandé.
-    const MAX_GRIP_WHEEL_SPEED_RAD_S: f64 = 2.55;
-
     #[test]
     fn u_turn_spins_left_in_place_without_slipping() {
         let (left, right) = wheel_angular_speeds(0.0, U_TURN_ANGULAR_SPEED_RAD_S)
