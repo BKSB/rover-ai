@@ -71,6 +71,10 @@ def travel(client, linear_speed_m_s, angular_speed_rad_s, duration_ms):
             if result["status"] != "completed":
                 break
     if executed_ms > 0:
+        if result["status"] == "rejected":
+            # Un morceau refusé après d'autres : le robot a bougé, et `rejected` promet au modèle le
+            # contraire. Le Rust ne le fait pas aujourd'hui, un obstacle interrompt à 0 ms.
+            result["status"] = "interrupted"
         result["executed_ms"] = executed_ms
         note = motion_note(linear_speed_m_s, angular_speed_rad_s, executed_ms)
         if linear_speed_m_s > 0 and result["status"] == "completed":
@@ -86,8 +90,8 @@ def in_unit(result, unit, units_per_s):
     n'apprend rien. Une limite est arrondie du côté permis : redemandée, elle est acceptée."""
     translated = {}
     for key, value in result.items():
-        if key == "executed_ms":
-            translated["executed_s"] = value / 1000
+        if key in ("executed_ms", "remaining_ms"):
+            translated[key.removesuffix("ms") + "s"] = value / 1000
         elif key == "max_ms":
             translated[f"max_{unit}"] = math.floor(value / 10 * units_per_s) / 100
         elif key == "min_ms":
@@ -104,7 +108,8 @@ def robot_tools(client):
 
     def perform(speeds, direction, amount, unit, units_per_s):
         # Ni sens deviné, ni signe corrigé : le modèle lit le refus et reformule.
-        is_number = isinstance(amount, (int, float))
+        # `type` et non `isinstance` : pour Python, True est un entier.
+        is_number = type(amount) in (int, float)
         if direction not in speeds or not is_number or not 0 < amount < math.inf:
             expected = f"direction: {' or '.join(speeds)}, {unit}: a number above 0"
             return json.dumps(
@@ -131,6 +136,8 @@ def robot_tools(client):
         """
         return perform(DRIVE_SPEEDS, direction, distance_cm, "cm", 100 * DRIVE_SPEED_M_S)
 
+    # Pas un doublon de `drive` : sans lui, le modèle convertit lui-même les secondes en
+    # centimètres, et 2 s lui ont donné 200 cm au lieu de 20.
     def drive_for(direction: str, seconds: float) -> str:
         """Drive straight for a time, then stop. The result reads like the one of drive.
         The speed is always 10 cm per second and cannot be changed.
