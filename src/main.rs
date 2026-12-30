@@ -1,17 +1,16 @@
 mod command;
+mod dispatcher;
 mod executor;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "pas encore branché sur un canal")
-)]
 mod protocol;
+mod server;
 mod webots_ffi;
 
 use std::ffi::{CStr, c_int};
 use std::process::ExitCode;
 
-use command::{Command, InterruptReason};
-use executor::{Execution, next_step, receive_command};
+use command::InterruptReason;
+use dispatcher::Dispatcher;
+use server::Request;
 use webots_ffi::WbDeviceTag;
 
 const TIME_STEP_MS: u64 = 32;
@@ -43,35 +42,6 @@ const OBSTACLE_THRESHOLD: f64 = 100.0;
 /// Entraxe effectif, mesuré en rotation sur place dans Webots. L'entraxe mécanique est
 /// 0.052 m, mais avec cette valeur le robot ne tourne que de 166° au lieu de 180°.
 const TRACK_WIDTH_M: f64 = 0.0566;
-
-/// Programme de démonstration, en attendant les commandes de l'agent. Depuis le centre de
-/// l'arène, les résultats sont : terminée, terminée, rejetée, interrompue par le mur, puis
-/// terminée pour `Stop`.
-const DEMO_COMMANDS: [Command; 5] = [
-    Command::Move {
-        linear_speed_m_s: 0.1,
-        angular_speed_rad_s: 0.0,
-        duration_ms: 2000,
-    },
-    // Environ 90° à gauche.
-    Command::Move {
-        linear_speed_m_s: 0.0,
-        angular_speed_rad_s: 1.57,
-        duration_ms: 1000,
-    },
-    // Trop rapide : refusée.
-    Command::Move {
-        linear_speed_m_s: 0.5,
-        angular_speed_rad_s: 0.0,
-        duration_ms: 1000,
-    },
-    Command::Move {
-        linear_speed_m_s: 0.12,
-        angular_speed_rad_s: 0.0,
-        duration_ms: 4000,
-    },
-    Command::Stop,
-];
 
 const fn ms_to_s(ms: u64) -> f64 {
     ms as f64 / MS_PER_S
@@ -286,6 +256,15 @@ fn main() -> ExitCode {
     let time_step_ms =
         c_int::try_from(TIME_STEP_MS).expect("TIME_STEP_MS doit tenir dans un c_int");
 
+    // Avant wb_robot_init, pour la même raison. Sans serveur, le robot ne recevrait aucune commande.
+    let requests = match server::start() {
+        Ok(requests) => requests,
+        Err(error) => {
+            eprintln!("ERREUR : serveur de commandes impossible à démarrer : {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     // SAFETY : premier appel à l'API Webots, une seule fois, avant tout autre appel wb_*.
     unsafe { webots_ffi::wb_robot_init() };
 
@@ -301,8 +280,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let mut commands = DEMO_COMMANDS.into_iter();
-    let mut execution = Execution::Idle;
+    let mut dispatcher = Dispatcher::new();
     let mut guard_correction = None;
     let mut step: u64 = 0;
 
@@ -315,18 +293,22 @@ fn main() -> ExitCode {
         let readings = unsafe { sensors.read() };
         let verdict = safety_verdict(readings, OBSTACLE_THRESHOLD);
 
-        let mut outcome_on_receipt = None;
-        if execution == Execution::Idle
-            && let Some(command) = commands.next()
-        {
-            println!("{step} {time_s:.2} COMMANDE : {command:?}");
-            (execution, outcome_on_receipt) = receive_command(execution, command);
+        // Un seul message par pas, même si d'autres attendent : la durée d'un pas reste bornée, et
+        // chaque commande agit pendant au moins un pas avant que la suivante soit examinée.
+        // En contrepartie, un `Stop` attend un pas (32 ms) par message arrivé avant lui.
+        // `try_recv` n'attend pas : sans message, la boucle continue.
+        let mut reply_on_receipt = None;
+        if let Ok(Request { client, message }) = requests.try_recv() {
+            println!("{step} {time_s:.2} REÇU : {message:?}");
+            reply_on_receipt = dispatcher.receive(client, message);
         }
-        let (next_execution, (linear_speed_m_s, angular_speed_rad_s), outcome) =
-            next_step(execution, guard_correction);
-        execution = next_execution;
-        for outcome in [outcome_on_receipt, outcome].into_iter().flatten() {
-            println!("{step} {time_s:.2} RÉSULTAT : {outcome:?}");
+        let ((linear_speed_m_s, angular_speed_rad_s), reply) =
+            dispatcher.next_step(guard_correction);
+        for (client, message) in [reply_on_receipt, reply].into_iter().flatten() {
+            println!("{step} {time_s:.2} RÉSULTAT : {message:?}");
+            if let Err(error) = client.send(&message) {
+                println!("{step} {time_s:.2} CLIENT : réponse non envoyée : {error}");
+            }
         }
 
         // La limite absorbe l'arrondi : à pleine vitesse, le calcul donne 6.280000000000001 rad/s,

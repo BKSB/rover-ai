@@ -1,7 +1,0 @@
-{
-  "permissions": {
-    "allow": [
-      "PowerShell(cargo test -q 2>&1 | Select-String \"test result\"; cargo fmt --check; \"fmt exit: $LASTEXITCODE\")"
-    ]
-  }
-}
