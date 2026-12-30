@@ -1,7 +1,10 @@
 """Outils du robot. Le modèle ne voit que leur nom, leurs paramètres et leur docstring.
 
+Il dit une intention, en centimètres, en secondes ou en degrés, et le code calcule le `move` du
+robot : un modèle de cette taille se trompe en convertissant des degrés en millisecondes.
+
 La bibliothèque ollama écarte ce qui suit `Returns:` : tout ce que le modèle doit savoir est écrit
-avant `Args:`. Les limites de vitesse et de durée n'y sont pas : le robot les donne en refusant.
+avant `Args:`. Les limites n'y sont pas : le robot les donne en refusant.
 """
 
 import json
@@ -11,8 +14,15 @@ import math
 # fait six mètres, bien plus que l'arène.
 MAX_TRIP_MS = 60_000
 
-# Vitesse de `turn`, signée comme celle de `move` : positif tourne à gauche.
-TURN_SPEEDS_RAD_S = {"left": 1.0, "right": -1.0}
+# Écrite aussi dans les docstrings de `drive` et `drive_for` : sinon, le modèle roule à 0,1 m/s et
+# affirme avoir fait le 1 m/s demandé.
+DRIVE_SPEED_M_S = 0.1
+TURN_SPEED_RAD_S = 1.0
+
+# (m/s, rad/s) du `move` pour chaque sens. Le modèle dit un mot : avec un signe, il lui est arrivé
+# de tourner à gauche pour « à droite ».
+DRIVE_SPEEDS = {"forward": (DRIVE_SPEED_M_S, 0.0), "backward": (-DRIVE_SPEED_M_S, 0.0)}
+TURN_SPEEDS = {"left": (0.0, TURN_SPEED_RAD_S), "right": (0.0, -TURN_SPEED_RAD_S)}
 
 
 def motion_note(linear_speed_m_s, angular_speed_rad_s, executed_ms):
@@ -62,56 +72,84 @@ def travel(client, linear_speed_m_s, angular_speed_rad_s, duration_ms):
                 break
     if executed_ms > 0:
         result["executed_ms"] = executed_ms
-        result["note"] = motion_note(linear_speed_m_s, angular_speed_rad_s, executed_ms)
+        note = motion_note(linear_speed_m_s, angular_speed_rad_s, executed_ms)
+        if linear_speed_m_s > 0 and result["status"] == "completed":
+            # Pas une estimation : le robot se serait arrêté. Sans ce fait, le modèle répond parfois
+            # « il y a un obstacle » sans avoir regardé.
+            note = f"no obstacle met, {note}"
+        result["note"] = note
     return result
+
+
+def in_unit(result, unit, units_per_s):
+    """La réponse du robot, dans l'unité de la demande : à celui qui a demandé 60 cm, `max_ms`
+    n'apprend rien. Une limite est arrondie du côté permis : redemandée, elle est acceptée."""
+    translated = {}
+    for key, value in result.items():
+        if key == "executed_ms":
+            translated["executed_s"] = value / 1000
+        elif key == "max_ms":
+            translated[f"max_{unit}"] = math.floor(value / 10 * units_per_s) / 100
+        elif key == "min_ms":
+            translated[f"min_{unit}"] = math.ceil(value / 10 * units_per_s) / 100
+        elif key == "reason":
+            translated[key] = value.removeprefix("duration_")
+        else:
+            translated[key] = value
+    return translated
 
 
 def robot_tools(client):
     """Outils reliés à ce client. Chacun rend au modèle la réponse du robot, en JSON."""
 
-    def move(linear_speed_m_s: float, angular_speed_rad_s: float, duration_ms: int) -> str:
-        """Drive the robot for a set time, then it stops by itself. The result comes once the
-        movement is over.
+    def perform(speeds, direction, amount, unit, units_per_s):
+        # Ni sens deviné, ni signe corrigé : le modèle lit le refus et reformule.
+        is_number = isinstance(amount, (int, float))
+        if direction not in speeds or not is_number or not 0 < amount < math.inf:
+            expected = f"direction: {' or '.join(speeds)}, {unit}: a number above 0"
+            return json.dumps(
+                {"status": "rejected", "reason": "invalid_arguments", "expected": expected}
+            )
+        result = travel(client, *speeds[direction], round(1000 * amount / units_per_s))
+        return json.dumps(in_unit(result, unit, units_per_s))
 
-        To go a distance, duration_ms = 1000 * meters / linear_speed_m_s.
-        To turn by an angle, use turn instead.
-        To drive until an obstacle, go forward with a long duration, such as 60000: the robot stops
-        by itself in front of an obstacle, and the status is then "interrupted".
+    def drive(direction: str, distance_cm: float) -> str:
+        """Drive straight for a distance, then stop. The result comes once the movement is over.
+        The speed is always 10 cm per second and cannot be changed.
+
+        To go until an obstacle, drive forward a long distance, such as 500: the robot stops by
+        itself in front of an obstacle, and the status is then "interrupted".
         The result is a JSON object. Its status is
-        "completed" when the robot did what was asked, during executed_ms,
-        "interrupted" when it was cut short after executed_ms, for the given reason,
+        "completed" when the robot did what was asked, during executed_s seconds,
+        "interrupted" when it was cut short after executed_s seconds, for the given reason,
         "rejected" when it did not move at all. The reason comes with the limit to respect: call
         again within it.
 
         Args:
-            linear_speed_m_s: Positive goes forward, negative backward, 0 turns in place. 0.1 is a
-                usual speed.
-            angular_speed_rad_s: Positive turns left, negative right, 0 goes straight. 1.0 is a
-                usual speed.
-            duration_ms: Duration in milliseconds, a whole number.
+            direction: "forward" or "backward".
+            distance_cm: Distance in centimeters, above 0.
         """
-        return json.dumps(travel(client, linear_speed_m_s, angular_speed_rad_s, duration_ms))
+        return perform(DRIVE_SPEEDS, direction, distance_cm, "cm", 100 * DRIVE_SPEED_M_S)
+
+    def drive_for(direction: str, seconds: float) -> str:
+        """Drive straight for a time, then stop. The result reads like the one of drive.
+        The speed is always 10 cm per second and cannot be changed.
+
+        Args:
+            direction: "forward" or "backward".
+            seconds: Time in seconds, above 0.
+        """
+        return perform(DRIVE_SPEEDS, direction, seconds, "s", 1)
 
     def turn(direction: str, angle_deg: float) -> str:
-        """Turn in place by an angle, then stop. The result reads like the one of move.
+        """Turn in place by an angle, then stop. The result reads like the one of drive.
 
         Args:
             direction: "left" or "right".
-            angle_deg: Angle in degrees, positive. A quarter turn is 90, a half turn is 180, a full
+            angle_deg: Angle in degrees, above 0. A quarter turn is 90, a half turn is 180, a full
                 turn is 360.
         """
-        if direction not in TURN_SPEEDS_RAD_S or not isinstance(angle_deg, (int, float)):
-            expected = 'direction is "left" or "right", angle_deg is a number'
-            return json.dumps(
-                {"status": "rejected", "reason": "invalid_arguments", "expected": expected}
-            )
-        speed_rad_s = TURN_SPEEDS_RAD_S[direction]
-        duration_ms = round(1000 * math.radians(angle_deg) / abs(speed_rad_s))
-        return json.dumps(travel(client, 0.0, speed_rad_s, duration_ms))
-
-    def stop() -> str:
-        """Stop the robot now, whatever it is doing. Does nothing if it is already idle."""
-        return json.dumps(client.request({"type": "stop"}))
+        return perform(TURN_SPEEDS, direction, angle_deg, "deg", math.degrees(TURN_SPEED_RAD_S))
 
     def get_state() -> str:
         """Read what the robot is doing and what its front sensors see right now.
@@ -124,4 +162,4 @@ def robot_tools(client):
         """
         return json.dumps(client.request({"type": "get_state"}))
 
-    return [move, turn, stop, get_state]
+    return [drive, drive_for, turn, get_state]
