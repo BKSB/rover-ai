@@ -1,6 +1,6 @@
 //! Commandes de haut niveau et leur validation, avant toute conversion en vitesses de roues.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::{
     MAX_GRIP_WHEEL_SPEED_RAD_S, MAX_SPEED_M_S, TIME_STEP_MS, TRACK_WIDTH_M, WHEEL_RADIUS_M,
@@ -20,9 +20,8 @@ const MIN_DURATION_MS: u64 = TIME_STEP_MS;
 /// la moitié de l'arène.
 const MAX_DURATION_MS: u64 = 4000;
 
-/// Ce qu'on demande au robot de faire.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+/// Ce qu'on demande au robot de faire. Sa forme JSON est définie dans `protocol`.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     /// Avance (`linear_speed_m_s` > 0) ou recule, en tournant à gauche si
     /// `angular_speed_rad_s` > 0. Le robot s'arrête seul après `duration_ms`, arrondie au pas

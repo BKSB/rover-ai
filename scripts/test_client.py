@@ -1,4 +1,4 @@
-"""Client de test : python scripts/test_client.py <scénario de 1 à 5>, simulation Webots lancée."""
+"""Client de test : python scripts/test_client.py <scénario de 1 à 6>, simulation Webots lancée."""
 
 import json
 import os
@@ -14,6 +14,10 @@ def move(id, duration_ms):
     return json.dumps({"id": id, "command": command}, allow_nan=False)
 
 
+def get_state(id):
+    return json.dumps({"id": id, "command": {"type": "get_state"}})
+
+
 STOP = json.dumps({"id": 2, "command": {"type": "stop"}})
 KILL = "(le script se tue)"
 SCENARIOS = {
@@ -22,6 +26,8 @@ SCENARIOS = {
     "3": [move(1, 4000), STOP],
     "4": ["avance", STOP],
     "5": [move(1, 4000), KILL],
+    # Au repos, pendant un déplacement, puis de nouveau au repos.
+    "6": [get_state(1), move(2, 1500), get_state(3), get_state(4)],
 }
 
 lines = SCENARIOS[sys.argv[1]]

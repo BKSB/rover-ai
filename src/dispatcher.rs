@@ -1,8 +1,9 @@
 //! Relie chaque résultat de l'exécuteur à la demande qu'il concerne. Aucune entrée-sortie ici.
 
+use crate::SafetyVerdict;
 use crate::command::{CommandOutcome, InterruptReason};
-use crate::executor::{Execution, next_step, receive_command};
-use crate::protocol::{IncomingMessage, OutgoingMessage};
+use crate::executor::{Execution, activity, next_step, receive_command};
+use crate::protocol::{IncomingMessage, Instruction, OutgoingMessage, RobotState};
 
 /// Réponse et client à qui l'envoyer.
 pub type Reply<C> = (C, OutgoingMessage);
@@ -16,7 +17,7 @@ struct Requester<C> {
 
 impl<C> Requester<C> {
     fn reply(self, outcome: CommandOutcome) -> Reply<C> {
-        let message = OutgoingMessage {
+        let message = OutgoingMessage::Outcome {
             id: Some(self.id),
             outcome,
         };
@@ -41,20 +42,31 @@ impl<C> Dispatcher<C> {
     }
 
     /// Traite un message reçu, et renvoie la réponse à envoyer tout de suite s'il y en a une.
+    /// `verdict` : celui des capteurs avant à ce pas, pour `GetState`.
     pub fn receive(
         &mut self,
         client: C,
         message: Result<IncomingMessage, OutgoingMessage>,
+        verdict: SafetyVerdict,
     ) -> Option<Reply<C>> {
-        let message = match message {
+        let IncomingMessage { id, command } = match message {
             Ok(message) => message,
             Err(refusal) => return Some((client, refusal)),
         };
-        let requester = Requester {
-            client,
-            id: message.id,
+        let command = match command {
+            Instruction::Execute(command) => command,
+            // Répondu tout de suite, même pendant un déplacement : regarder ne change rien.
+            // Une fin annoncée à ce même pas n'y figure pas encore, sa réponse part juste après.
+            Instruction::GetState => {
+                let state = RobotState {
+                    activity: activity(self.execution),
+                    front_sensors: verdict,
+                };
+                return Some((client, OutgoingMessage::State { id, state }));
+            }
         };
-        let (execution, outcome) = receive_command(self.execution, message.command);
+        let requester = Requester { client, id };
+        let (execution, outcome) = receive_command(self.execution, command);
         self.execution = execution;
         match outcome {
             // Le refus concerne la nouvelle commande, celle en cours continue.
@@ -87,9 +99,11 @@ mod tests {
     use super::*;
     use crate::TIME_STEP_MS;
     use crate::command::{Command, RejectReason};
+    use crate::executor::Activity;
     use crate::protocol::parse_message;
 
     const AGENT: &str = "agent";
+    const VERDICT: SafetyVerdict = SafetyVerdict::Clear;
     const STEPS: u64 = 3;
     const MOVE: Command = Command::Move {
         linear_speed_m_s: 0.05,
@@ -98,12 +112,30 @@ mod tests {
     };
 
     fn message(id: u64, command: Command) -> Result<IncomingMessage, OutgoingMessage> {
+        let command = Instruction::Execute(command);
         Ok(IncomingMessage { id, command })
+    }
+
+    /// Réponse à une question `GetState` posée par `AGENT` avec l'identifiant 9.
+    fn state_reply(dispatcher: &mut Dispatcher<&'static str>) -> Option<Reply<&'static str>> {
+        let question = IncomingMessage {
+            id: 9,
+            command: Instruction::GetState,
+        };
+        dispatcher.receive(AGENT, Ok(question), VERDICT)
+    }
+
+    fn state(activity: Activity) -> Option<Reply<&'static str>> {
+        let state = RobotState {
+            activity,
+            front_sensors: VERDICT,
+        };
+        Some((AGENT, OutgoingMessage::State { id: 9, state }))
     }
 
     fn reply(client: &str, id: u64, outcome: CommandOutcome) -> Option<Reply<&str>> {
         let id = Some(id);
-        Some((client, OutgoingMessage { id, outcome }))
+        Some((client, OutgoingMessage::Outcome { id, outcome }))
     }
 
     fn completed(steps: u64) -> CommandOutcome {
@@ -115,7 +147,7 @@ mod tests {
     /// Répartiteur qui exécute `MOVE`, demandé par `AGENT` avec l'identifiant 1.
     fn moving(steps_done: u64) -> Dispatcher<&'static str> {
         let mut dispatcher = Dispatcher::new();
-        assert_eq!(None, dispatcher.receive(AGENT, message(1, MOVE)));
+        assert_eq!(None, dispatcher.receive(AGENT, message(1, MOVE), VERDICT));
         for _ in 0..steps_done {
             assert_eq!(None, dispatcher.next_step(None).1);
         }
@@ -152,7 +184,7 @@ mod tests {
         };
         assert_eq!(
             reply(AGENT, 2, CommandOutcome::Rejected(busy)),
-            dispatcher.receive(AGENT, message(2, MOVE))
+            dispatcher.receive(AGENT, message(2, MOVE), VERDICT)
         );
         for _ in 1..STEPS {
             assert_eq!(None, dispatcher.next_step(None).1);
@@ -172,7 +204,7 @@ mod tests {
         };
         assert_eq!(
             reply(AGENT, 1, interrupted),
-            dispatcher.receive(AGENT, message(2, Command::Stop))
+            dispatcher.receive(AGENT, message(2, Command::Stop), VERDICT)
         );
         assert_eq!(reply(AGENT, 2, completed(0)), dispatcher.next_step(None).1);
     }
@@ -183,12 +215,59 @@ mod tests {
         let refusal = parse_message("avance").expect_err("ce n'est pas du JSON");
         assert_eq!(
             Some((AGENT, refusal.clone())),
-            dispatcher.receive(AGENT, Err(refusal))
+            dispatcher.receive(AGENT, Err(refusal), VERDICT)
         );
         assert_eq!(
             reply(AGENT, 1, completed(STEPS)),
             dispatcher.next_step(None).1
         );
+    }
+
+    #[test]
+    fn state_has_guard_verdict() {
+        for verdict in [
+            SafetyVerdict::Clear,
+            SafetyVerdict::ObstacleAhead,
+            SafetyVerdict::InvalidReading,
+        ] {
+            let question = IncomingMessage {
+                id: 9,
+                command: Instruction::GetState,
+            };
+            let state = RobotState {
+                activity: Activity::Idle,
+                front_sensors: verdict,
+            };
+            assert_eq!(
+                Some((AGENT, OutgoingMessage::State { id: 9, state })),
+                Dispatcher::new().receive(AGENT, Ok(question), verdict)
+            );
+        }
+    }
+
+    #[test]
+    fn state_is_answered_during_move_without_disturbing_it() {
+        let mut dispatcher = moving(0);
+        for steps_done in 0..STEPS {
+            let remaining_ms = (STEPS - steps_done) * TIME_STEP_MS;
+            assert_eq!(
+                state(Activity::Moving { remaining_ms }),
+                state_reply(&mut dispatcher)
+            );
+            let (speeds, reply) = dispatcher.next_step(None);
+            assert_eq!((0.05, 0.5), speeds);
+            assert_eq!(None, reply);
+        }
+        // La question posée au pas où le déplacement se termine n'efface pas sa réponse.
+        assert_eq!(
+            state(Activity::Moving { remaining_ms: 0 }),
+            state_reply(&mut dispatcher)
+        );
+        assert_eq!(
+            reply(AGENT, 1, completed(STEPS)),
+            dispatcher.next_step(None).1
+        );
+        assert_eq!(state(Activity::Idle), state_reply(&mut dispatcher));
     }
 
     #[test]
@@ -198,7 +277,7 @@ mod tests {
         let busy = RejectReason::AlreadyMoving { remaining_ms: 0 };
         assert_eq!(
             reply("autre", 1, CommandOutcome::Rejected(busy)),
-            dispatcher.receive("autre", message(1, MOVE))
+            dispatcher.receive("autre", message(1, MOVE), VERDICT)
         );
         assert_eq!(
             reply(AGENT, 1, completed(STEPS)),

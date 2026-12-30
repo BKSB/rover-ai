@@ -119,6 +119,7 @@ fn read_requests(client: &Client, requests: &Sender<Request>) {
 mod tests {
     use super::*;
     use crate::command::{Command, CommandOutcome};
+    use crate::protocol::Instruction;
     use std::net::SocketAddr;
 
     /// Largement assez pour un échange sur la même machine : l'atteindre est un échec.
@@ -126,7 +127,7 @@ mod tests {
     const STOP_LINE: &[u8] = b"{\"id\":7,\"command\":{\"type\":\"stop\"}}\n";
     const STOP: IncomingMessage = IncomingMessage {
         id: 7,
-        command: Command::Stop,
+        command: Instruction::Execute(Command::Stop),
     };
 
     /// Serveur sur un port libre, choisi par le système.
@@ -156,7 +157,7 @@ mod tests {
     }
 
     fn completed() -> OutgoingMessage {
-        OutgoingMessage {
+        OutgoingMessage::Outcome {
             id: Some(7),
             outcome: CommandOutcome::Completed { executed_ms: 0 },
         }

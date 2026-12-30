@@ -3,28 +3,90 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::SafetyVerdict;
 use crate::command::{Command, CommandOutcome, RejectReason};
+use crate::executor::Activity;
 
-/// Commande envoyée par l'agent.
+/// Message envoyé par l'agent.
 /// `id` est choisi par l'expéditeur, qui peut ainsi relier la réponse à sa demande. Le robot se
 /// contente de le recopier : il ne vérifie pas qu'il est unique.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IncomingMessage {
     pub id: u64,
-    pub command: Command,
+    pub command: Instruction,
 }
 
-/// Réponse du robot. `id` vaut None, donc `null` en JSON, si celui du message reçu est illisible.
+/// Ce que l'agent peut demander : agir, ou observer.
+/// `GetState` n'est pas une `Command` : elle ne bouge rien, ne dure pas et n'a pas de fin. Avec
+/// deux types, le compilateur garantit qu'elle n'entre jamais dans l'exécuteur.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(from = "InstructionJson")]
+pub enum Instruction {
+    Execute(Command),
+    GetState,
+}
+
+/// Forme JSON d'une `Instruction` : pour l'agent, toutes s'écrivent de la même façon.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum InstructionJson {
+    Move {
+        linear_speed_m_s: f64,
+        angular_speed_rad_s: f64,
+        duration_ms: u64,
+    },
+    Stop,
+    GetState,
+}
+
+impl From<InstructionJson> for Instruction {
+    fn from(json: InstructionJson) -> Self {
+        match json {
+            InstructionJson::Move {
+                linear_speed_m_s,
+                angular_speed_rad_s,
+                duration_ms,
+            } => Self::Execute(Command::Move {
+                linear_speed_m_s,
+                angular_speed_rad_s,
+                duration_ms,
+            }),
+            InstructionJson::Stop => Self::Execute(Command::Stop),
+            InstructionJson::GetState => Self::GetState,
+        }
+    }
+}
+
+/// Réponse du robot : la fin d'une commande, ou son état. Le nom du champ, `outcome` ou `state`,
+/// dit à l'agent laquelle il lit.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct OutgoingMessage {
-    pub id: Option<u64>,
-    pub outcome: CommandOutcome,
+#[serde(untagged)]
+pub enum OutgoingMessage {
+    /// `id` vaut None, donc `null` en JSON, si celui du message reçu est illisible.
+    Outcome {
+        id: Option<u64>,
+        outcome: CommandOutcome,
+    },
+    State {
+        id: u64,
+        state: RobotState,
+    },
+}
+
+/// Photo du robot au moment où la question est traitée.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct RobotState {
+    #[serde(flatten)]
+    pub activity: Activity,
+    /// Verdict du garde-fou, et non les lectures brutes : sans le seuil, l'agent ne pourrait pas
+    /// les interpréter. `clear` ne vaut que pour les quelques centimètres devant le robot.
+    pub front_sensors: SafetyVerdict,
 }
 
 /// Lit une ligne reçue. En cas d'échec, l'erreur est directement la réponse à envoyer.
 pub fn parse_message(line: &str) -> Result<IncomingMessage, OutgoingMessage> {
-    serde_json::from_str(line).map_err(|error| OutgoingMessage {
+    serde_json::from_str(line).map_err(|error| OutgoingMessage::Outcome {
         id: recover_id(line),
         outcome: CommandOutcome::Rejected(RejectReason::InvalidMessage {
             detail: error.to_string(),
@@ -60,7 +122,7 @@ mod tests {
     #[track_caller]
     fn refusal(line: &str) -> (Option<u64>, String) {
         match parse_message(line) {
-            Err(OutgoingMessage {
+            Err(OutgoingMessage::Outcome {
                 id,
                 outcome: CommandOutcome::Rejected(RejectReason::InvalidMessage { detail }),
             }) => (id, detail),
@@ -70,7 +132,7 @@ mod tests {
 
     #[track_caller]
     fn outcome_line(outcome: CommandOutcome) -> String {
-        let message = OutgoingMessage {
+        let message = OutgoingMessage::Outcome {
             id: Some(7),
             outcome,
         };
@@ -79,24 +141,24 @@ mod tests {
 
     #[test]
     fn valid_lines_are_parsed() {
-        let command = Command::Move {
+        let move_command = Command::Move {
             linear_speed_m_s: 0.1,
             angular_speed_rad_s: -0.5,
             duration_ms: 2000,
         };
-        assert_eq!(
-            Ok(IncomingMessage { id: 7, command }),
-            parse_message(MOVE_LINE)
-        );
-
-        let stop = IncomingMessage {
-            id: 8,
-            command: Command::Stop,
-        };
-        assert_eq!(
-            Ok(stop),
-            parse_message(r#"{"id":8,"command":{"type":"stop"}}"#)
-        );
+        for (line, command) in [
+            (MOVE_LINE, Instruction::Execute(move_command)),
+            (
+                r#"{"id":7,"command":{"type":"stop"}}"#,
+                Instruction::Execute(Command::Stop),
+            ),
+            (
+                r#"{"id":7,"command":{"type":"get_state"}}"#,
+                Instruction::GetState,
+            ),
+        ] {
+            assert_eq!(Ok(IncomingMessage { id: 7, command }), parse_message(line));
+        }
     }
 
     #[test]
@@ -172,6 +234,36 @@ mod tests {
     }
 
     #[test]
+    fn state_has_a_flat_readable_line() {
+        let moving = Activity::Moving { remaining_ms: 960 };
+        for (activity, front_sensors, json) in [
+            (
+                Activity::Idle,
+                SafetyVerdict::Clear,
+                r#"{"activity":"idle","front_sensors":"clear"}"#,
+            ),
+            (
+                moving,
+                SafetyVerdict::ObstacleAhead,
+                r#"{"activity":"moving","remaining_ms":960,"front_sensors":"obstacle_ahead"}"#,
+            ),
+            (
+                Activity::Idle,
+                SafetyVerdict::InvalidReading,
+                r#"{"activity":"idle","front_sensors":"invalid_reading"}"#,
+            ),
+        ] {
+            let state = RobotState {
+                activity,
+                front_sensors,
+            };
+            let line = message_to_line(&OutgoingMessage::State { id: 7, state })
+                .expect("un état doit toujours pouvoir être écrit");
+            assert_eq!(format!(r#"{{"id":7,"state":{json}}}"#), line);
+        }
+    }
+
+    #[test]
     fn unreadable_line_is_answered_with_its_cause() {
         for (line, id, cause) in [
             // JSON mal formé : l'identifiant est perdu avec le reste.
@@ -191,7 +283,7 @@ mod tests {
             (
                 r#"{"id":7,"command":{"type":"jump"}}"#,
                 Some(7),
-                "unknown variant `jump`, expected `move` or `stop`",
+                "unknown variant `jump`, expected one of `move`, `stop`, `get_state`",
             ),
             (
                 r#"{"id":7,"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0,"duration_ms":-5}}"#,
@@ -263,9 +355,22 @@ mod tests {
             else {
                 panic!("1 m/s devrait être trop rapide à {angular_speed_rad_s} rad/s");
             };
-            let line = json!({"id": 7, "command": command(max_m_s)}).to_string();
-            let message = parse_message(&line).expect("une commande écrite doit être relue");
-            assert_eq!(Ok(command(max_m_s)), validate_command(message.command));
+            let line = json!({"id": 7, "command": {
+                "type": "move",
+                "linear_speed_m_s": max_m_s,
+                "angular_speed_rad_s": angular_speed_rad_s,
+                "duration_ms": 1000,
+            }})
+            .to_string();
+            let sent_back = command(max_m_s);
+            assert_eq!(
+                Ok(IncomingMessage {
+                    id: 7,
+                    command: Instruction::Execute(sent_back),
+                }),
+                parse_message(&line)
+            );
+            assert_eq!(Ok(sent_back), validate_command(sent_back));
         }
     }
 }

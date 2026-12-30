@@ -1,0 +1,38 @@
+# Serveur de modèles local, pour l'agent. Démarrer : docker compose up -d
+# Le premier démarrage télécharge le modèle, les suivants le retrouvent dans le volume.
+services:
+  ollama:
+    image: &ollama-image ollama/ollama:0.40.26
+    ports:
+      # Cette machine uniquement : Ollama n'a pas d'authentification.
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    gpus: all
+    environment:
+      OLLAMA_CONTEXT_LENGTH: 8192
+      # CUDA compile ses programmes au premier chargement (une à deux minutes). Gardés dans le
+      # volume, ils servent encore après un `docker compose down`.
+      CUDA_CACHE_PATH: /root/.ollama/cuda-cache
+      # Un seul modèle à la fois en VRAM.
+      OLLAMA_MAX_LOADED_MODELS: 1
+      # Aucun appel aux modèles hébergés par Ollama : tout reste sur cette machine.
+      OLLAMA_NO_CLOUD: 1
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # Télécharge le modèle, puis s'arrête.
+  model:
+    image: *ollama-image
+    command: ["pull", "qwen3-vl:4b-instruct"]
+    environment:
+      OLLAMA_HOST: ollama:11434
+    depends_on:
+      ollama:
+        condition: service_healthy
+
+volumes:
+  ollama-models:

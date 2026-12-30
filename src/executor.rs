@@ -1,5 +1,7 @@
 //! Exécution d'une commande, pas de simulation par pas de simulation. Aucun appel Webots.
 
+use serde::Serialize;
+
 use crate::TIME_STEP_MS;
 use crate::command::{Command, CommandOutcome, InterruptReason, RejectReason, validate_command};
 
@@ -13,6 +15,18 @@ pub enum Execution {
     Running { command: Command, steps_left: u64 },
 }
 
+/// Ce que fait le robot, tel que l'agent le voit.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(tag = "activity", rename_all = "snake_case")]
+pub enum Activity {
+    Idle,
+    /// `remaining_ms` a le même sens que dans `RejectReason::AlreadyMoving`. Il vaut 0 au pas où
+    /// la fin du déplacement va être annoncée.
+    Moving {
+        remaining_ms: u64,
+    },
+}
+
 /// Nombre de pas d'une commande. L'arrondi au plus proche limite l'écart à un demi-pas, et la
 /// durée réelle est annoncée dans `CommandOutcome`. `Stop` n'a rien à exécuter : 0 pas.
 fn step_count(command: Command) -> u64 {
@@ -24,6 +38,16 @@ fn step_count(command: Command) -> u64 {
 
 fn elapsed_ms(steps: u64) -> u64 {
     steps * TIME_STEP_MS
+}
+
+/// Ce que fait le robot à cet instant. Ne modifie rien.
+pub fn activity(execution: Execution) -> Activity {
+    match execution {
+        Execution::Idle => Activity::Idle,
+        Execution::Running { steps_left, .. } => Activity::Moving {
+            remaining_ms: elapsed_ms(steps_left),
+        },
+    }
 }
 
 /// Reçoit une commande : la valide, puis la démarre si le robot est libre.
@@ -239,6 +263,19 @@ mod tests {
             (moving(3), Some(CommandOutcome::Rejected(busy))),
             receive_command(moving(3), move_during(1000))
         );
+    }
+
+    #[test]
+    fn activity_gives_time_left() {
+        assert_eq!(Activity::Idle, activity(Execution::Idle));
+        for steps_done in [0, 3, STEPS] {
+            let remaining_ms = (STEPS - steps_done) * TIME_STEP_MS;
+            assert_eq!(
+                Activity::Moving { remaining_ms },
+                activity(moving(steps_done)),
+                "après {steps_done} pas"
+            );
+        }
     }
 
     #[test]

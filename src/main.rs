@@ -10,6 +10,7 @@ use std::process::ExitCode;
 
 use command::InterruptReason;
 use dispatcher::Dispatcher;
+use serde::Serialize;
 use server::Request;
 use webots_ffi::WbDeviceTag;
 
@@ -108,7 +109,9 @@ fn limit_wheel_speeds(left_rad_s: f64, right_rad_s: f64, max_rad_s: f64) -> (f64
 }
 
 /// Verdict de la règle de sécurité sur les lectures des capteurs avant.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// L'agent reçoit le même, dans `RobotState` : il ne peut pas contredire le garde-fou.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum SafetyVerdict {
     Clear,
     ObstacleAhead,
@@ -256,15 +259,6 @@ fn main() -> ExitCode {
     let time_step_ms =
         c_int::try_from(TIME_STEP_MS).expect("TIME_STEP_MS doit tenir dans un c_int");
 
-    // Avant wb_robot_init, pour la même raison. Sans serveur, le robot ne recevrait aucune commande.
-    let requests = match server::start() {
-        Ok(requests) => requests,
-        Err(error) => {
-            eprintln!("ERREUR : serveur de commandes impossible à démarrer : {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-
     // SAFETY : premier appel à l'API Webots, une seule fois, avant tout autre appel wb_*.
     unsafe { webots_ffi::wb_robot_init() };
 
@@ -280,6 +274,18 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
+    // Seulement une fois le robot prêt : wb_robot_init peut attendre longtemps. Ouvert plus tôt, le
+    // port accepterait des commandes sans y répondre, et le robot les exécuterait bien plus tard.
+    let requests = match server::start() {
+        Ok(requests) => requests,
+        Err(error) => {
+            eprintln!("ERREUR : serveur de commandes impossible à démarrer : {error}");
+            // SAFETY : dernier appel à l'API Webots, le programme se termine juste après.
+            unsafe { webots_ffi::wb_robot_cleanup() };
+            return ExitCode::FAILURE;
+        }
+    };
+
     let mut dispatcher = Dispatcher::new();
     let mut guard_correction = None;
     let mut step: u64 = 0;
@@ -291,6 +297,7 @@ fn main() -> ExitCode {
 
         // SAFETY : appelé après wb_robot_step et avant wb_robot_cleanup, depuis un seul thread.
         let readings = unsafe { sensors.read() };
+        let [ps0, ps7] = readings;
         let verdict = safety_verdict(readings, OBSTACLE_THRESHOLD);
 
         // Un seul message par pas, même si d'autres attendent : la durée d'un pas reste bornée, et
@@ -300,7 +307,7 @@ fn main() -> ExitCode {
         let mut reply_on_receipt = None;
         if let Ok(Request { client, message }) = requests.try_recv() {
             println!("{step} {time_s:.2} REÇU : {message:?}");
-            reply_on_receipt = dispatcher.receive(client, message);
+            reply_on_receipt = dispatcher.receive(client, message, verdict);
         }
         let ((linear_speed_m_s, angular_speed_rad_s), reply) =
             dispatcher.next_step(guard_correction);
@@ -323,7 +330,6 @@ fn main() -> ExitCode {
         if guard_is_active {
             // L'exécuteur l'apprend au pas suivant et interrompt la commande.
             guard_correction = interrupt_reason(verdict);
-            let [ps0, ps7] = readings;
             println!(
                 "{} {:.2} GARDE-FOU : {:?} (ps0 = {:.1}, ps7 = {:.1})",
                 step, time_s, verdict, ps0, ps7
@@ -339,8 +345,8 @@ fn main() -> ExitCode {
         }
         match wheel_speeds_rad_s {
             Some((left_rad_s, right_rad_s)) => println!(
-                "{} {:.2} gauche {:.2} droite {:.2}",
-                step, time_s, left_rad_s, right_rad_s
+                "{} {:.2} gauche {:.2} droite {:.2} (ps0 = {:.1}, ps7 = {:.1})",
+                step, time_s, left_rad_s, right_rad_s, ps0, ps7
             ),
             None => println!(
                 "{} {:.2} ERREUR : vitesses des roues non calculables (rayon {} m, entraxe {} m)",
