@@ -18,16 +18,16 @@ def get_state(id):
     return json.dumps({"id": id, "command": {"type": "get_state"}})
 
 
-STOP = json.dumps({"id": 2, "command": {"type": "stop"}})
+STOP = json.dumps({"id": "2", "command": {"type": "stop"}})
 KILL = "(le script se tue)"
 SCENARIOS = {
-    "1": [move(1, 2000)],
-    "2": [move(1, 2000), move(2, 1000)],
-    "3": [move(1, 4000), STOP],
+    "1": [move("1", 2000)],
+    "2": [move("1", 2000), move("2", 1000)],
+    "3": [move("1", 4000), STOP],
     "4": ["avance", STOP],
-    "5": [move(1, 4000), KILL],
+    "5": [move("1", 4000), KILL],
     # Au repos, pendant un déplacement, puis de nouveau au repos.
-    "6": [get_state(1), move(2, 1500), get_state(3), get_state(4)],
+    "6": [get_state("1"), move("2", 1500), get_state("3"), get_state("4")],
 }
 
 lines = SCENARIOS[sys.argv[1]]

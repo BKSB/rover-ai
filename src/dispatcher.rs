@@ -12,7 +12,7 @@ pub type Reply<C> = (C, OutgoingMessage);
 /// successifs peuvent choisir le même.
 struct Requester<C> {
     client: C,
-    id: u64,
+    id: String,
 }
 
 impl<C> Requester<C> {
@@ -111,7 +111,8 @@ mod tests {
         duration_ms: STEPS * TIME_STEP_MS,
     };
 
-    fn message(id: u64, command: Command) -> Result<IncomingMessage, OutgoingMessage> {
+    fn message(id: &str, command: Command) -> Result<IncomingMessage, OutgoingMessage> {
+        let id = id.to_owned();
         let command = Instruction::Execute(command);
         Ok(IncomingMessage { id, command })
     }
@@ -119,7 +120,7 @@ mod tests {
     /// Réponse à une question `GetState` posée par `AGENT` avec l'identifiant 9.
     fn state_reply(dispatcher: &mut Dispatcher<&'static str>) -> Option<Reply<&'static str>> {
         let question = IncomingMessage {
-            id: 9,
+            id: "9".to_owned(),
             command: Instruction::GetState,
         };
         dispatcher.receive(AGENT, Ok(question), VERDICT)
@@ -130,11 +131,12 @@ mod tests {
             activity,
             front_sensors: VERDICT,
         };
-        Some((AGENT, OutgoingMessage::State { id: 9, state }))
+        let id = "9".to_owned();
+        Some((AGENT, OutgoingMessage::State { id, state }))
     }
 
-    fn reply(client: &str, id: u64, outcome: CommandOutcome) -> Option<Reply<&str>> {
-        let id = Some(id);
+    fn reply<'a>(client: &'a str, id: &str, outcome: CommandOutcome) -> Option<Reply<&'a str>> {
+        let id = Some(id.to_owned());
         Some((client, OutgoingMessage::Outcome { id, outcome }))
     }
 
@@ -147,7 +149,7 @@ mod tests {
     /// Répartiteur qui exécute `MOVE`, demandé par `AGENT` avec l'identifiant 1.
     fn moving(steps_done: u64) -> Dispatcher<&'static str> {
         let mut dispatcher = Dispatcher::new();
-        assert_eq!(None, dispatcher.receive(AGENT, message(1, MOVE), VERDICT));
+        assert_eq!(None, dispatcher.receive(AGENT, message("1", MOVE), VERDICT));
         for _ in 0..steps_done {
             assert_eq!(None, dispatcher.next_step(None).1);
         }
@@ -158,7 +160,7 @@ mod tests {
     fn completed_move_is_answered_once_with_its_id() {
         let mut dispatcher = moving(STEPS);
         assert_eq!(
-            reply(AGENT, 1, completed(STEPS)),
+            reply(AGENT, "1", completed(STEPS)),
             dispatcher.next_step(None).1
         );
         assert_eq!(None, dispatcher.next_step(None).1);
@@ -171,7 +173,7 @@ mod tests {
             executed_ms: TIME_STEP_MS,
         };
         assert_eq!(
-            reply(AGENT, 1, interrupted),
+            reply(AGENT, "1", interrupted),
             moving(2).next_step(Some(InterruptReason::ObstacleAhead)).1
         );
     }
@@ -183,14 +185,14 @@ mod tests {
             remaining_ms: (STEPS - 1) * TIME_STEP_MS,
         };
         assert_eq!(
-            reply(AGENT, 2, CommandOutcome::Rejected(busy)),
-            dispatcher.receive(AGENT, message(2, MOVE), VERDICT)
+            reply(AGENT, "2", CommandOutcome::Rejected(busy)),
+            dispatcher.receive(AGENT, message("2", MOVE), VERDICT)
         );
         for _ in 1..STEPS {
             assert_eq!(None, dispatcher.next_step(None).1);
         }
         assert_eq!(
-            reply(AGENT, 1, completed(STEPS)),
+            reply(AGENT, "1", completed(STEPS)),
             dispatcher.next_step(None).1
         );
     }
@@ -203,10 +205,13 @@ mod tests {
             executed_ms: 2 * TIME_STEP_MS,
         };
         assert_eq!(
-            reply(AGENT, 1, interrupted),
-            dispatcher.receive(AGENT, message(2, Command::Stop), VERDICT)
+            reply(AGENT, "1", interrupted),
+            dispatcher.receive(AGENT, message("2", Command::Stop), VERDICT)
         );
-        assert_eq!(reply(AGENT, 2, completed(0)), dispatcher.next_step(None).1);
+        assert_eq!(
+            reply(AGENT, "2", completed(0)),
+            dispatcher.next_step(None).1
+        );
     }
 
     #[test]
@@ -218,7 +223,7 @@ mod tests {
             dispatcher.receive(AGENT, Err(refusal), VERDICT)
         );
         assert_eq!(
-            reply(AGENT, 1, completed(STEPS)),
+            reply(AGENT, "1", completed(STEPS)),
             dispatcher.next_step(None).1
         );
     }
@@ -231,15 +236,16 @@ mod tests {
             SafetyVerdict::InvalidReading,
         ] {
             let question = IncomingMessage {
-                id: 9,
+                id: "9".to_owned(),
                 command: Instruction::GetState,
             };
             let state = RobotState {
                 activity: Activity::Idle,
                 front_sensors: verdict,
             };
+            let id = "9".to_owned();
             assert_eq!(
-                Some((AGENT, OutgoingMessage::State { id: 9, state })),
+                Some((AGENT, OutgoingMessage::State { id, state })),
                 Dispatcher::new().receive(AGENT, Ok(question), verdict)
             );
         }
@@ -264,7 +270,7 @@ mod tests {
             state_reply(&mut dispatcher)
         );
         assert_eq!(
-            reply(AGENT, 1, completed(STEPS)),
+            reply(AGENT, "1", completed(STEPS)),
             dispatcher.next_step(None).1
         );
         assert_eq!(state(Activity::Idle), state_reply(&mut dispatcher));
@@ -276,11 +282,11 @@ mod tests {
         let mut dispatcher = moving(STEPS);
         let busy = RejectReason::AlreadyMoving { remaining_ms: 0 };
         assert_eq!(
-            reply("autre", 1, CommandOutcome::Rejected(busy)),
-            dispatcher.receive("autre", message(1, MOVE), VERDICT)
+            reply("autre", "1", CommandOutcome::Rejected(busy)),
+            dispatcher.receive("autre", message("1", MOVE), VERDICT)
         );
         assert_eq!(
-            reply(AGENT, 1, completed(STEPS)),
+            reply(AGENT, "1", completed(STEPS)),
             dispatcher.next_step(None).1
         );
     }

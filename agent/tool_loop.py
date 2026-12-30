@@ -1,51 +1,29 @@
-"""Boucle d'appel d'outils, sans robot : python agent/tool_loop.py <modèle> "<consigne>"."""
+"""Boucle d'appel d'outils. Ne connaît ni le robot, ni ce que font les outils."""
 
 import inspect
 import json
-import sys
 import time
 
 import ollama
 
-# Un tour est un appel au modèle. Au-delà, il tourne en rond.
-MAX_TURNS = 5
+# Un tour est un appel au modèle. Assez pour un trajet de trente secondes : 8 `move` de 4 s au plus,
+# un refus et la réponse. Au-delà, il tourne en rond.
+MAX_TURNS = 10
+
+# Longueur maximale d'une réponse, raisonnement compris. qwen3:8b en écrit au plus 1200 d'habitude,
+# mais il lui arrive de ne plus s'arrêter (22 000 tokens mesurés), et le script attendrait sans fin.
+MAX_TOKENS = 2000
 
 # À 0, le modèle prend toujours le mot le plus probable. Deux lancements se ressemblent alors
 # beaucoup, sans être toujours identiques : qwen3:8b varie encore un peu.
 TEMPERATURE = 0
 
-# Le rôle et les règles générales. Le sens de chaque valeur reste dans la docstring de l'outil.
-# Langue imposée : libre de la deviner, le modèle répond en espagnol à « Avance de 20 cm. ».
-SYSTEM_PROMPT = (
-    "You are the pilot of a small wheeled robot. "
-    "Your tools are your only way to sense and to act: never claim to have seen or done anything "
-    "without them. If no tool can do what is asked, say so. "
-    "Always reply in French."
-)
 
-
-# Le modèle lit cette docstring, sauf ce qui suivrait `Returns:` : la bibliothèque l'écarte.
-def get_state() -> str:
-    """Read what the robot is doing and what its front sensors see right now.
-
-    The result is a JSON object.
-    activity: "idle" or "moving".
-    front_sensors: "obstacle_ahead" when something is right in front of the robot, "clear" when
-    nothing is within the few centimeters ahead (the sensors see no further), "invalid_reading"
-    when the sensors cannot be trusted.
-    """
-    # Valeur factice. Un modèle qui n'appelle pas l'outil dirait plutôt que la voie est libre.
-    return json.dumps({"activity": "idle", "front_sensors": "obstacle_ahead"})
-
-
-TOOLS = {tool.__name__: tool for tool in [get_state]}
-
-
-def run_tool(name, arguments):
+def run_tool(tools, name, arguments):
     """Résultat de l'outil, ou erreur que le modèle peut lire pour se corriger."""
-    if name not in TOOLS:
-        return json.dumps({"error": f"unknown tool: {name}", "available_tools": list(TOOLS)})
-    tool = TOOLS[name]
+    if name not in tools:
+        return json.dumps({"error": f"unknown tool: {name}", "available_tools": list(tools)})
+    tool = tools[name]
     try:
         # Vérifié avant l'appel : une TypeError venue de l'outil lui-même reste un bug visible.
         inspect.signature(tool).bind(**arguments)
@@ -82,8 +60,12 @@ def show_duration(response):
     )
 
 
-def run(model, instruction):
-    """Dialogue jusqu'à une réponse en texte. Renvoie False si MAX_TURNS n'y a pas suffi."""
+def run(model, system_prompt, instruction, tools):
+    """Dialogue jusqu'à une réponse en texte. Renvoie False si elle est vide ou coupée,
+    ou si MAX_TURNS n'y a pas suffi.
+    `tools` : fonctions Python, dont la docstring est le mode d'emploi du modèle."""
+    # Le modèle demande un outil par son nom.
+    tools = {tool.__name__: tool for tool in tools}
     start = time.perf_counter()
     messages = []
 
@@ -91,37 +73,27 @@ def run(model, instruction):
         messages.append(message)
         show(message)
 
-    add(ollama.Message(role="system", content=SYSTEM_PROMPT))
+    add(ollama.Message(role="system", content=system_prompt))
     add(ollama.Message(role="user", content=instruction))
     for turn in range(1, MAX_TURNS + 1):
         response = ollama.chat(
             model=model,
             messages=messages,
-            tools=list(TOOLS.values()),
-            options={"temperature": TEMPERATURE},
+            tools=list(tools.values()),
+            options={"temperature": TEMPERATURE, "num_predict": MAX_TOKENS},
         )
         reply = response.message
         add(reply)
         show_duration(response)
+        if response.done_reason == "length":
+            print(f"[arrêt] réponse coupée à {MAX_TOKENS} tokens", flush=True)
+            return False
         if not reply.tool_calls:
             print(f"[total] {time.perf_counter() - start:.2f} s, tours : {turn}", flush=True)
-            return True
+            # Ni outil ni texte : qwen3:8b le fait parfois après un long raisonnement.
+            return bool(reply.content)
         for call in reply.tool_calls:
-            result = run_tool(call.function.name, call.function.arguments)
+            result = run_tool(tools, call.function.name, call.function.arguments)
             add(ollama.Message(role="tool", tool_name=call.function.name, content=result))
     print(f"[arrêt] toujours pas de réponse après {MAX_TURNS} tours", flush=True)
     return False
-
-
-if __name__ == "__main__":
-    # Sans cela, un emoji du modèle fait planter le script quand la sortie va dans un fichier.
-    sys.stdout.reconfigure(encoding="utf-8")
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
-    model, instruction = sys.argv[1:]
-    print(f"[modèle] {model}")
-    try:
-        answered = run(model, instruction)
-    except (ConnectionError, ollama.ResponseError) as error:
-        sys.exit(f"Ollama : {error}")
-    sys.exit(0 if answered else 1)

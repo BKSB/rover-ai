@@ -8,12 +8,13 @@ use crate::command::{Command, CommandOutcome, RejectReason};
 use crate::executor::Activity;
 
 /// Message envoyé par l'agent.
-/// `id` est choisi par l'expéditeur, qui peut ainsi relier la réponse à sa demande. Le robot se
-/// contente de le recopier : il ne vérifie pas qu'il est unique.
+/// `id` est choisi par l'expéditeur, qui peut ainsi relier la réponse à sa demande. L'agent envoie
+/// un UUID, mais le robot se contente de le recopier : il ne vérifie ni sa forme, ni qu'il est
+/// unique.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IncomingMessage {
-    pub id: u64,
+    pub id: String,
     pub command: Instruction,
 }
 
@@ -65,11 +66,11 @@ impl From<InstructionJson> for Instruction {
 pub enum OutgoingMessage {
     /// `id` vaut None, donc `null` en JSON, si celui du message reçu est illisible.
     Outcome {
-        id: Option<u64>,
+        id: Option<String>,
         outcome: CommandOutcome,
     },
     State {
-        id: u64,
+        id: String,
         state: RobotState,
     },
 }
@@ -95,9 +96,9 @@ pub fn parse_message(line: &str) -> Result<IncomingMessage, OutgoingMessage> {
 }
 
 /// Identifiant d'un message refusé, si la ligne est au moins du JSON correct.
-fn recover_id(line: &str) -> Option<u64> {
+fn recover_id(line: &str) -> Option<String> {
     let message: Value = serde_json::from_str(line).ok()?;
-    message.get("id")?.as_u64()
+    message.get("id")?.as_str().map(str::to_owned)
 }
 
 /// Écrit une réponse sur une ligne, sans le saut de ligne final.
@@ -111,7 +112,7 @@ mod tests {
     use crate::command::{InterruptReason, validate_command};
     use serde_json::json;
 
-    const MOVE_LINE: &str = r#"{"id":7,"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":-0.5,"duration_ms":2000}}"#;
+    const MOVE_LINE: &str = r#"{"id":"7","command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":-0.5,"duration_ms":2000}}"#;
 
     /// Ligne `move` d'identifiant 7 dont la vitesse linéaire est le texte JSON `speed`.
     fn line_with_linear_speed(speed: &str) -> String {
@@ -120,7 +121,7 @@ mod tests {
 
     /// Identifiant et détail du refus d'une ligne illisible.
     #[track_caller]
-    fn refusal(line: &str) -> (Option<u64>, String) {
+    fn refusal(line: &str) -> (Option<String>, String) {
         match parse_message(line) {
             Err(OutgoingMessage::Outcome {
                 id,
@@ -133,7 +134,7 @@ mod tests {
     #[track_caller]
     fn outcome_line(outcome: CommandOutcome) -> String {
         let message = OutgoingMessage::Outcome {
-            id: Some(7),
+            id: Some("7".to_owned()),
             outcome,
         };
         message_to_line(&message).expect("une réponse doit toujours pouvoir être écrite")
@@ -149,15 +150,16 @@ mod tests {
         for (line, command) in [
             (MOVE_LINE, Instruction::Execute(move_command)),
             (
-                r#"{"id":7,"command":{"type":"stop"}}"#,
+                r#"{"id":"7","command":{"type":"stop"}}"#,
                 Instruction::Execute(Command::Stop),
             ),
             (
-                r#"{"id":7,"command":{"type":"get_state"}}"#,
+                r#"{"id":"7","command":{"type":"get_state"}}"#,
                 Instruction::GetState,
             ),
         ] {
-            assert_eq!(Ok(IncomingMessage { id: 7, command }), parse_message(line));
+            let id = "7".to_owned();
+            assert_eq!(Ok(IncomingMessage { id, command }), parse_message(line));
         }
     }
 
@@ -227,7 +229,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                format!(r#"{{"id":7,"outcome":{json}}}"#),
+                format!(r#"{{"id":"7","outcome":{json}}}"#),
                 outcome_line(outcome)
             );
         }
@@ -257,9 +259,10 @@ mod tests {
                 activity,
                 front_sensors,
             };
-            let line = message_to_line(&OutgoingMessage::State { id: 7, state })
+            let id = "7".to_owned();
+            let line = message_to_line(&OutgoingMessage::State { id, state })
                 .expect("un état doit toujours pouvoir être écrit");
-            assert_eq!(format!(r#"{{"id":7,"state":{json}}}"#), line);
+            assert_eq!(format!(r#"{{"id":"7","state":{json}}}"#), line);
         }
     }
 
@@ -269,41 +272,51 @@ mod tests {
             // JSON mal formé : l'identifiant est perdu avec le reste.
             ("", None, "EOF"),
             ("avance", None, "expected value"),
-            (r#"{"id":7,"command":{"type":"stop"}"#, None, "EOF"),
+            (r#"{"id":"7","command":{"type":"stop"}"#, None, "EOF"),
             // JSON correct mais message incomplet ou faux : l'identifiant est récupéré.
             ("[]", None, "invalid length"),
             (r#"{"command":{"type":"stop"}}"#, None, "missing field `id`"),
-            (r#"{"id":7}"#, Some(7), "missing field `command`"),
-            (r#"{"id":7,"command":{}}"#, Some(7), "missing field `type`"),
+            // Une seule forme d'identifiant : le texte.
             (
-                r#"{"id":7,"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0}}"#,
-                Some(7),
+                r#"{"id":7,"command":{"type":"stop"}}"#,
+                None,
+                "invalid type: integer `7`, expected a string",
+            ),
+            (r#"{"id":"7"}"#, Some("7"), "missing field `command`"),
+            (
+                r#"{"id":"7","command":{}}"#,
+                Some("7"),
+                "missing field `type`",
+            ),
+            (
+                r#"{"id":"7","command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0}}"#,
+                Some("7"),
                 "missing field `duration_ms`",
             ),
             (
-                r#"{"id":7,"command":{"type":"jump"}}"#,
-                Some(7),
+                r#"{"id":"7","command":{"type":"jump"}}"#,
+                Some("7"),
                 "unknown variant `jump`, expected one of `move`, `stop`, `get_state`",
             ),
             (
-                r#"{"id":7,"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0,"duration_ms":-5}}"#,
-                Some(7),
+                r#"{"id":"7","command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0,"duration_ms":-5}}"#,
+                Some("7"),
                 "invalid value: integer `-5`",
             ),
             // Ignorer un champ inconnu ferait croire à l'agent qu'il a été pris en compte.
             (
-                r#"{"id":7,"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0,"duration_ms":500,"distance_m":1}}"#,
-                Some(7),
+                r#"{"id":"7","command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0,"duration_ms":500,"distance_m":1}}"#,
+                Some("7"),
                 "unknown field `distance_m`",
             ),
             (
-                r#"{"id":7,"command":{"type":"stop"},"urgent":true}"#,
-                Some(7),
+                r#"{"id":"7","command":{"type":"stop"},"urgent":true}"#,
+                Some("7"),
                 "unknown field `urgent`",
             ),
         ] {
             let (actual_id, detail) = refusal(line);
-            assert_eq!(id, actual_id, "{line}");
+            assert_eq!(id, actual_id.as_deref(), "{line}");
             assert!(detail.contains(cause), "{line} : {detail}");
         }
     }
@@ -326,7 +339,7 @@ mod tests {
         // Les remplaçants habituels sont du JSON correct, mais pas des nombres.
         for speed in ["null", r#""NaN""#] {
             let (id, detail) = refusal(&line_with_linear_speed(speed));
-            assert_eq!(Some(7), id, "{speed}");
+            assert_eq!(Some("7"), id.as_deref(), "{speed}");
             assert!(detail.contains("expected f64"), "{speed} : {detail}");
         }
     }
@@ -355,7 +368,7 @@ mod tests {
             else {
                 panic!("1 m/s devrait être trop rapide à {angular_speed_rad_s} rad/s");
             };
-            let line = json!({"id": 7, "command": {
+            let line = json!({"id": "7", "command": {
                 "type": "move",
                 "linear_speed_m_s": max_m_s,
                 "angular_speed_rad_s": angular_speed_rad_s,
@@ -365,7 +378,7 @@ mod tests {
             let sent_back = command(max_m_s);
             assert_eq!(
                 Ok(IncomingMessage {
-                    id: 7,
+                    id: "7".to_owned(),
                     command: Instruction::Execute(sent_back),
                 }),
                 parse_message(&line)

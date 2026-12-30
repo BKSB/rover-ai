@@ -124,11 +124,15 @@ mod tests {
 
     /// Largement assez pour un échange sur la même machine : l'atteindre est un échec.
     const PATIENCE: Duration = Duration::from_secs(5);
-    const STOP_LINE: &[u8] = b"{\"id\":7,\"command\":{\"type\":\"stop\"}}\n";
-    const STOP: IncomingMessage = IncomingMessage {
-        id: 7,
-        command: Instruction::Execute(Command::Stop),
-    };
+    const STOP_LINE: &[u8] = b"{\"id\":\"7\",\"command\":{\"type\":\"stop\"}}\n";
+
+    /// Contenu de `STOP_LINE`.
+    fn stop() -> IncomingMessage {
+        IncomingMessage {
+            id: "7".to_owned(),
+            command: Instruction::Execute(Command::Stop),
+        }
+    }
 
     /// Serveur sur un port libre, choisi par le système.
     fn start_on_free_port() -> (SocketAddr, Receiver<Request>) {
@@ -158,7 +162,7 @@ mod tests {
 
     fn completed() -> OutgoingMessage {
         OutgoingMessage::Outcome {
-            id: Some(7),
+            id: Some("7".to_owned()),
             outcome: CommandOutcome::Completed { executed_ms: 0 },
         }
     }
@@ -170,7 +174,7 @@ mod tests {
         send_line(&stream, STOP_LINE);
 
         let request = next_request(&requests);
-        assert_eq!(Ok(STOP), request.message);
+        assert_eq!(Ok(stop()), request.message);
         request
             .client
             .send(&completed())
@@ -181,7 +185,7 @@ mod tests {
             .read_line(&mut line)
             .expect("la réponse doit arriver");
         assert_eq!(
-            "{\"id\":7,\"outcome\":{\"status\":\"completed\",\"executed_ms\":0}}\n",
+            "{\"id\":\"7\",\"outcome\":{\"status\":\"completed\",\"executed_ms\":0}}\n",
             line
         );
     }
@@ -197,7 +201,7 @@ mod tests {
             assert!(message.is_err(), "{line:?} : {message:?}");
         }
         send_line(&stream, STOP_LINE);
-        assert_eq!(Ok(STOP), next_request(&requests).message);
+        assert_eq!(Ok(stop()), next_request(&requests).message);
     }
 
     #[test]
@@ -218,7 +222,7 @@ mod tests {
         }
 
         send_line(&first, STOP_LINE);
-        assert_eq!(Ok(STOP), next_request(&requests).message);
+        assert_eq!(Ok(stop()), next_request(&requests).message);
         assert!(requests.try_recv().is_err());
     }
 
@@ -229,7 +233,7 @@ mod tests {
             let stream = connect(address);
             send_line(&stream, STOP_LINE);
             let request = next_request(&requests);
-            assert_eq!(Ok(STOP), request.message);
+            assert_eq!(Ok(stop()), request.message);
             drop(stream);
         }
     }

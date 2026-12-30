@@ -2,3 +2,4 @@
 **/rover-ai.exe
 .claude/**
 .venv/
+__pycache__/
