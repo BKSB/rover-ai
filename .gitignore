@@ -1,3 +1,4 @@
 /target
 **/rover-ai.exe
 .claude/**
+.venv/
