@@ -6,8 +6,8 @@ import time
 
 import ollama
 
-# Un tour est un appel au modèle. Assez pour un trajet de trente secondes : 8 `move` de 4 s au plus,
-# un refus et la réponse. Au-delà, il tourne en rond.
+# Un tour est un appel au modèle. Assez pour une consigne en huit étapes (les côtés et les angles
+# d'un carré), un refus et la réponse. Au-delà, il tourne en rond.
 MAX_TURNS = 10
 
 # Longueur maximale d'une réponse, raisonnement compris. qwen3:8b en écrit au plus 1200 d'habitude,

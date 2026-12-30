@@ -39,13 +39,12 @@ class RobotClient:
         self._connection.close()
 
     def request(self, command):
-        """Envoie une instruction et renvoie la ligne du robot qui porte le même identifiant."""
+        """Envoie une instruction et renvoie le contenu de sa réponse : un résultat ou un état."""
         request_id = str(uuid.uuid4())
         line = json.dumps({"id": request_id, "command": command}, allow_nan=False)
         try:
             self._connection.sendall(line.encode() + b"\n")
-            reply = self._replies.readline()
-            self._check(reply, request_id)
+            return self._content(self._replies.readline(), request_id)
         except TimeoutError as error:
             # Fermer empêche de prendre plus tard cette réponse en retard pour la suivante.
             self.close()
@@ -56,15 +55,19 @@ class RobotClient:
         except RobotError:
             self.close()
             raise
-        return reply.rstrip("\n")
 
     @staticmethod
-    def _check(reply, request_id):
+    def _content(line, request_id):
         # Sans saut de ligne final, la réponse est vide ou coupée en deux.
-        if not reply.endswith("\n"):
+        if not line.endswith("\n"):
             raise RobotError(f"connexion fermée par le robot. {LOST_HINT}")
         # Une seule demande est en cours : un autre identifiant est `null` (demande illisible) ou
         # un bug. Rendre cette ligne attribuerait au modèle le résultat d'une autre action, et
         # l'ignorer ferait attendre une réponse qui ne viendra pas.
-        if json.loads(reply)["id"] != request_id:
-            raise RobotError(f"réponse à une autre demande que {request_id} : {reply.rstrip()}")
+        reply = json.loads(line)
+        if reply.pop("id") != request_id:
+            raise RobotError(f"réponse à une autre demande que {request_id} : {line.rstrip()}")
+        # L'identifiant a fini de servir : seul ce client le crée et le vérifie. Il ne reste que
+        # `outcome` ou `state`, un nom qui n'apprend rien à celui qui a envoyé la demande.
+        [content] = reply.values()
+        return content
