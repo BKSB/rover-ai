@@ -1,0 +1,16 @@
+{"command":{"type":"get_state"},"obstacle_after_ms":null,"reply":{"activity":"idle","front_sensors":"clear"}}
+{"command":{"type":"get_state"},"obstacle_after_ms":0,"reply":{"activity":"idle","front_sensors":"obstacle_ahead"}}
+{"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0.0,"duration_ms":2000},"obstacle_after_ms":null,"reply":{"status":"completed","executed_ms":2016}}
+{"command":{"type":"move","linear_speed_m_s":-0.1,"angular_speed_rad_s":0.0,"duration_ms":1000},"obstacle_after_ms":null,"reply":{"status":"completed","executed_ms":992}}
+{"command":{"type":"move","linear_speed_m_s":0.0,"angular_speed_rad_s":1.0,"duration_ms":1571},"obstacle_after_ms":null,"reply":{"status":"completed","executed_ms":1568}}
+{"command":{"type":"move","linear_speed_m_s":0.0,"angular_speed_rad_s":-1.0,"duration_ms":1571},"obstacle_after_ms":null,"reply":{"status":"completed","executed_ms":1568}}
+{"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0.0,"duration_ms":32},"obstacle_after_ms":null,"reply":{"status":"completed","executed_ms":32}}
+{"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0.0,"duration_ms":10},"obstacle_after_ms":null,"reply":{"status":"rejected","reason":"duration_too_short","min_ms":32}}
+{"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0.0,"duration_ms":4000},"obstacle_after_ms":null,"reply":{"status":"completed","executed_ms":4000}}
+{"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0.0,"duration_ms":4001},"obstacle_after_ms":null,"reply":{"status":"rejected","reason":"duration_too_long","max_ms":4000}}
+{"command":{"type":"move","linear_speed_m_s":-0.1,"angular_speed_rad_s":0.0,"duration_ms":5000},"obstacle_after_ms":null,"reply":{"status":"rejected","reason":"duration_too_long","max_ms":4000}}
+{"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0.0,"duration_ms":3846},"obstacle_after_ms":3232,"reply":{"status":"interrupted","reason":"obstacle_ahead","executed_ms":3232}}
+{"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0.0,"duration_ms":288},"obstacle_after_ms":288,"reply":{"status":"completed","executed_ms":288}}
+{"command":{"type":"move","linear_speed_m_s":0.1,"angular_speed_rad_s":0.0,"duration_ms":1000},"obstacle_after_ms":0,"reply":{"status":"interrupted","reason":"obstacle_ahead","executed_ms":0}}
+{"command":{"type":"move","linear_speed_m_s":0.0,"angular_speed_rad_s":1.0,"duration_ms":1571},"obstacle_after_ms":0,"reply":{"status":"completed","executed_ms":1568}}
+{"command":{"type":"move","linear_speed_m_s":-0.1,"angular_speed_rad_s":0.0,"duration_ms":1000},"obstacle_after_ms":0,"reply":{"status":"completed","executed_ms":992}}

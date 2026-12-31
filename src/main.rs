@@ -1,4 +1,5 @@
 mod command;
+mod control;
 mod dispatcher;
 mod executor;
 mod protocol;
@@ -9,6 +10,7 @@ use std::ffi::{CStr, c_int};
 use std::process::ExitCode;
 
 use command::InterruptReason;
+use control::{ControlStep, control_step};
 use dispatcher::Dispatcher;
 use serde::Serialize;
 use server::Request;
@@ -304,32 +306,24 @@ fn main() -> ExitCode {
         // chaque commande agit pendant au moins un pas avant que la suivante soit examinée.
         // En contrepartie, un `Stop` attend un pas (32 ms) par message arrivé avant lui.
         // `try_recv` n'attend pas : sans message, la boucle continue.
-        let mut reply_on_receipt = None;
-        if let Ok(Request { client, message }) = requests.try_recv() {
+        let received = requests.try_recv().ok().map(|Request { client, message }| {
             println!("{step} {time_s:.2} REÇU : {message:?}");
-            reply_on_receipt = dispatcher.receive(client, message, verdict);
-        }
-        let ((linear_speed_m_s, angular_speed_rad_s), reply) =
-            dispatcher.next_step(guard_correction);
-        for (client, message) in [reply_on_receipt, reply].into_iter().flatten() {
+            (client, message)
+        });
+        let ControlStep {
+            wheel_speeds_rad_s,
+            guard_correction: new_guard_correction,
+            replies,
+        } = control_step(&mut dispatcher, guard_correction, received, verdict);
+        guard_correction = new_guard_correction;
+        for (client, message) in replies.into_iter().flatten() {
             println!("{step} {time_s:.2} RÉSULTAT : {message:?}");
             if let Err(error) = client.send(&message) {
                 println!("{step} {time_s:.2} CLIENT : réponse non envoyée : {error}");
             }
         }
 
-        // La limite absorbe l'arrondi : à pleine vitesse, le calcul donne 6.280000000000001 rad/s,
-        // juste au-dessus du maxVelocity des moteurs (6.28).
-        let requested_rad_s = wheel_angular_speeds(linear_speed_m_s, angular_speed_rad_s)
-            .map(|(left, right)| limit_wheel_speeds(left, right, MAX_WHEEL_ANGULAR_SPEED_RAD_S));
-        let wheel_speeds_rad_s =
-            requested_rad_s.map(|(left, right)| guard_wheel_speeds(left, right, verdict));
-
-        let guard_is_active = wheel_speeds_rad_s != requested_rad_s;
-        guard_correction = None;
-        if guard_is_active {
-            // L'exécuteur l'apprend au pas suivant et interrompt la commande.
-            guard_correction = interrupt_reason(verdict);
+        if guard_correction.is_some() {
             println!(
                 "{} {:.2} GARDE-FOU : {:?} (ps0 = {:.1}, ps7 = {:.1})",
                 step, time_s, verdict, ps0, ps7
