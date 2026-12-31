@@ -1,7 +1,8 @@
 """Évaluation de l'agent sur le faux robot, sans Webots :
 python agent/evaluate.py <modèle> [mission...]
 
-À part de pytest : c'est lent, et le résultat dépend du modèle.
+À part de pytest : c'est lent, et le résultat dépend du modèle. Sans nom de mission, joue toutes
+celles qui servent à régler l'agent. Une mission témoin ne se joue que nommée, réglages finis.
 """
 
 import contextlib
@@ -111,9 +112,10 @@ def main():
     model, *names = sys.argv[1:]
     if unknown := [name for name in names if name not in MISSIONS]:
         sys.exit(f"Mission inconnue : {', '.join(unknown)}. Missions : {', '.join(MISSIONS)}")
+    names = names or [name for name, mission in MISSIONS.items() if not mission.held_out]
     folder = JOURNALS / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     try:
-        results = {name: evaluate(name, model, folder) for name in names or MISSIONS}
+        results = {name: evaluate(name, model, folder) for name in names}
     except (ConnectionError, ollama.ResponseError) as error:
         sys.exit(f"Ollama : {error}")
     print(f"\n{table(results)}\n\nJournaux : {folder}")

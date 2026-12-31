@@ -19,7 +19,7 @@ def test_dialogue_has_history_answer_and_conclusion(scripted_model):
     scripted_model.concludes("Cela fait 5.", accomplished=True)
     dialogue = play()
     assert (dialogue.answer, dialogue.accomplished) == ("Cela fait 5.", True)
-    assert [message.role for message in dialogue.messages[:5]] == [
+    assert [message.role for message in dialogue.messages] == [
         "system",
         "user",
         "assistant",
@@ -36,9 +36,24 @@ def test_conclusion_is_asked_apart_from_tools(scripted_model):
     assert play().accomplished is False
     asked = [("tools" in request, "format" in request) for request in scripted_model.requests]
     assert asked == [(True, False), (True, False), (False, True)]
-    # Le modèle conclut en ayant sous les yeux les résultats des outils et sa propre réponse.
-    contents = [message.content for message in scripted_model.requests[-1]["messages"]]
-    assert "5" in contents and "Cela fait 5." in contents
+
+
+def test_conclusion_reads_the_request_and_the_results_but_not_the_answer(scripted_model):
+    scripted_model.calls(("add", {"a": 2, "b": 3}), ("add", {"a": 1, "b": 1}))
+    scripted_model.concludes("J'ai réussi.", accomplished=False)
+    play()
+    [asked] = scripted_model.requests[-1]["messages"]
+    assert "consigne" in asked.content
+    assert "add -> 5\nadd -> 2" in asked.content
+    # Sa propre affirmation l'emporterait sur les résultats.
+    assert "J'ai réussi." not in asked.content
+
+
+def test_conclusion_says_when_no_tool_was_called(scripted_model):
+    scripted_model.concludes("Je ne peux pas.", accomplished=False)
+    play()
+    [asked] = scripted_model.requests[-1]["messages"]
+    assert "no tool was called" in asked.content
 
 
 @pytest.mark.parametrize(

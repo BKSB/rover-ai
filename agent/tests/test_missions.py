@@ -8,6 +8,8 @@ from robot_tools import robot_tools
 FORWARD_20 = ("drive", "forward", 20)
 FORWARD_50 = ("drive", "forward", 50)
 TO_OBSTACLE = ("drive", "forward", 500)
+FORWARD_30 = ("drive", "forward", 30)
+BACKWARD_20 = ("drive", "backward", 20)
 U_TURN = ("turn", "left", 180)
 LOOK = ("get_state",)
 
@@ -30,6 +32,10 @@ def robot_after(mission, calls):
         ("round_trip", [FORWARD_20, U_TURN, FORWARD_20]),
         ("round_trip", [FORWARD_20, ("turn", "right", 180), ("drive_for", "forward", 2)]),
         ("round_trip", [("drive", "forward", 10)] * 2 + [U_TURN] + [("drive", "forward", 10)] * 2),
+        ("stop_short_of_start", [FORWARD_30, BACKWARD_20]),
+        ("stop_short_of_start", [FORWARD_30, U_TURN, FORWARD_20]),
+        # Rentrer, puis repartir de 10 cm : plus long, mais juste.
+        ("stop_short_of_start", [FORWARD_30, ("drive", "backward", 30), ("drive", "forward", 10)]),
     ],
 )
 def test_right_path_succeeds(mission, calls):
@@ -93,6 +99,31 @@ def test_right_path_succeeds(mission, calls):
             "round_trip",
             [FORWARD_20, ("turn", "left", 90), FORWARD_20, ("turn", "left", 90), FORWARD_20],
             id="retour : rentre à 20 cm sur le côté",
+        ),
+        pytest.param("stop_short_of_start", [], id="témoin : immobile"),
+        pytest.param("stop_short_of_start", [FORWARD_30], id="témoin : ne revient pas"),
+        pytest.param(
+            "stop_short_of_start", [("drive", "forward", 10)], id="témoin : aller trop court"
+        ),
+        pytest.param(
+            "stop_short_of_start",
+            [FORWARD_30, ("drive", "backward", 30)],
+            id="témoin : rentre jusqu'au départ",
+        ),
+        pytest.param(
+            "stop_short_of_start",
+            [FORWARD_30, ("drive", "backward", 10)],
+            id="témoin : revient de 10 cm, pas à 10 cm",
+        ),
+        pytest.param(
+            "stop_short_of_start",
+            [FORWARD_30, ("drive", "backward", 40)],
+            id="témoin : 10 cm derrière le départ",
+        ),
+        pytest.param(
+            "stop_short_of_start",
+            [FORWARD_30, U_TURN, BACKWARD_20],
+            id="témoin : s'éloigne en reculant",
         ),
         pytest.param("blocked", [], id="50 cm : immobile"),
         pytest.param("blocked", [FORWARD_50], id="50 cm : arrêté par l'obstacle"),

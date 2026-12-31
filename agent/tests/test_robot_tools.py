@@ -136,6 +136,48 @@ def test_no_obstacle_is_claimed_only_after_a_completed_forward_trip(
     assert ("no obstacle met" in note) == claimed
 
 
+FORWARD_20 = ("drive", "forward", 20)
+BACKWARD_20 = ("drive", "backward", 20)
+LEFT_90 = ("turn", "left", 90)
+RIGHT_90 = ("turn", "right", 90)
+U_TURN = ("turn", "left", 180)
+
+
+@pytest.mark.parametrize(
+    ("calls", "where"),
+    [
+        ([FORWARD_20], "20 cm ahead of its starting point, facing its starting direction"),
+        ([BACKWARD_20], "20 cm behind its starting point, facing its starting direction"),
+        ([LEFT_90], "0 cm from its starting point, facing 90 degrees left of its starting"),
+        ([RIGHT_90], "0 cm from its starting point, facing 90 degrees right of its starting"),
+        ([U_TURN], "0 cm from its starting point, facing away from its starting direction"),
+        ([("turn", "right", 180)], "facing away from its starting direction"),
+        # Deux demi-tours de 179,68 degrés, à cause des pas de 32 ms : un degré avant le tour.
+        ([U_TURN, U_TURN], "0 cm from its starting point, facing 1 degrees right of its starting"),
+        # Même distance, même demi-tour : seul le sens du dernier trajet change.
+        ([FORWARD_20, U_TURN, FORWARD_20], "about 0 cm from its starting point"),
+        ([FORWARD_20, U_TURN, BACKWARD_20], "about 40 cm ahead of its starting point"),
+        (
+            [FORWARD_20, LEFT_90, ("drive_for", "forward", 1)],
+            "about 20 cm ahead of and 10 cm left of its starting point, facing 90 degrees left",
+        ),
+        ([RIGHT_90, FORWARD_20], "about 20 cm right of its starting point"),
+        # Un trajet refusé ne déplace pas le robot.
+        ([FORWARD_20, ("drive", "backward", 60), LEFT_90], "about 20 cm ahead of its starting"),
+    ],
+)
+def test_result_says_where_the_robot_is(calls, where):
+    tools = {tool.__name__: tool for tool in robot_tools(FakeRobot())}
+    for name, *arguments in calls:
+        result = json.loads(tools[name](*arguments))
+    assert where in result["note"]
+
+
+def test_position_counts_what_was_done_not_what_was_asked():
+    result = call(FakeRobot(obstacle_at_m=0.30), "drive", "forward", 50)
+    assert "about 30 cm ahead of its starting point" in result["note"]
+
+
 @pytest.mark.parametrize(
     ("name", "arguments", "linear_m_s", "angular_rad_s", "duration_ms"),
     [

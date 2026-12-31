@@ -96,14 +96,28 @@ def read_conclusion(content):
     return accomplished if isinstance(accomplished, bool) else None
 
 
-def ask_conclusion(model, messages):
-    """Le modèle dit-il avoir tout fait ? Un appel à part, sans outils : Ollama ne documente pas
-    `format` et `tools` dans la même demande."""
-    messages.append(ollama.Message(role="user", content=CONCLUSION_QUESTION))
-    response = ollama.chat(
-        model=model, messages=messages, format=CONCLUSION_FORMAT, options=OPTIONS
+def ask_conclusion(model, instruction, messages):
+    """Tout est-il fait, d'après la consigne et les résultats d'outils ? Un appel à part, sans
+    outils : Ollama ne documente pas `format` et `tools` dans la même demande.
+
+    Une conversation neuve, sans la réponse du modèle : quand il vient d'écrire « je suis revenu »,
+    il conclut oui, même si le dernier résultat d'outil dit le contraire."""
+    results = [
+        f"{message.tool_name} -> {message.content}"
+        for message in messages
+        if message.role == "tool"
+    ]
+    request = (
+        f"User request: {instruction}\n\n"
+        f"Tool results:\n{'\n'.join(results) or 'no tool was called'}\n\n"
+        f"{CONCLUSION_QUESTION}"
     )
-    messages.append(response.message)
+    response = ollama.chat(
+        model=model,
+        messages=[ollama.Message(role="user", content=request)],
+        format=CONCLUSION_FORMAT,
+        options=OPTIONS,
+    )
     content = response.message.content
     print(f"[conclusion] {CONCLUSION_QUESTION} -> {content or '(vide)'}", flush=True)
     return read_conclusion(content)
@@ -138,7 +152,9 @@ def run(model, system_prompt, instruction, tools):
             return Dialogue(messages)
         if not reply.tool_calls:
             # Ni outil ni texte : qwen3:8b le fait parfois après un long raisonnement.
-            accomplished = ask_conclusion(model, messages) if reply.content else None
+            accomplished = (
+                ask_conclusion(model, instruction, messages) if reply.content else None
+            )
             print(f"[total] {time.perf_counter() - start:.2f} s, tours : {turn}", flush=True)
             return Dialogue(messages, reply.content or None, accomplished)
         for call in reply.tool_calls:

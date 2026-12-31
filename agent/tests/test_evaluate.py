@@ -1,7 +1,10 @@
 """Tests de l'évaluation avec un modèle préparé, qui peut mentir dans les deux sens."""
 
+import sys
+
 import pytest
 
+import evaluate as evaluation
 from evaluate import Verdict, evaluate, play, table
 from missions import MISSIONS
 
@@ -75,3 +78,18 @@ def test_evaluation_counts_verdicts_and_keeps_every_journal(scripted_model, tmp_
         *("0", "9", "0", "0", "1"),
         "9/10",
     ]
+
+
+@pytest.mark.parametrize(
+    ("named", "played"),
+    [
+        ([], ["wall_then_u_turn", "round_trip", "blocked"]),
+        (["stop_short_of_start"], ["stop_short_of_start"]),
+    ],
+)
+def test_held_out_mission_is_played_only_when_named(monkeypatch, named, played):
+    names = []
+    monkeypatch.setattr(sys, "argv", ["evaluate.py", "modèle", *named])
+    monkeypatch.setattr(evaluation, "evaluate", lambda name, *_: names.append(name) or [])
+    evaluation.main()
+    assert names == played

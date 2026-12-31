@@ -42,6 +42,44 @@ def motion_note(linear_speed_m_s, angular_speed_rad_s, executed_ms):
     return "estimated from speed and time, not measured: " + (", ".join(parts) or "did not move")
 
 
+class EstimatedPosition:
+    """Où est le robot par rapport à son point de départ, d'après les déplacements exécutés.
+    Un calcul, pas une mesure : il ignore le patinage, et son erreur s'ajoute à chaque trajet."""
+
+    def __init__(self):
+        self.ahead_m = 0.0
+        self.left_m = 0.0
+        self.heading_rad = 0.0
+
+    def follow(self, linear_speed_m_s, angular_speed_rad_s, executed_ms):
+        """Un trajet droit ou une rotation sur place : aucun outil ne fait les deux à la fois."""
+        seconds = executed_ms / 1000
+        self.heading_rad += angular_speed_rad_s * seconds
+        self.ahead_m += linear_speed_m_s * seconds * math.cos(self.heading_rad)
+        self.left_m += linear_speed_m_s * seconds * math.sin(self.heading_rad)
+
+    def note(self):
+        """La même phrase pour toutes les missions : un fait, ni but, ni conseil."""
+        ahead_cm = round(100 * self.ahead_m)
+        left_cm = round(100 * self.left_m)
+        offsets = []
+        if ahead_cm != 0:
+            offsets.append(f"{abs(ahead_cm)} cm {'ahead of' if ahead_cm > 0 else 'behind'}")
+        if left_cm != 0:
+            offsets.append(f"{abs(left_cm)} cm {'left' if left_cm > 0 else 'right'} of")
+        # Ramené à un demi-tour au plus, d'un côté ou de l'autre.
+        degrees = round(math.degrees(math.remainder(self.heading_rad, math.tau)))
+        if degrees == 0:
+            facing = "its starting direction"
+        elif abs(degrees) == 180:
+            facing = "away from its starting direction"
+        else:
+            side = "left" if degrees > 0 else "right"
+            facing = f"{abs(degrees)} degrees {side} of its starting direction"
+        where = " and ".join(offsets) or "0 cm from"
+        return f"the robot is now about {where} its starting point, facing {facing}"
+
+
 def travel(client, linear_speed_m_s, angular_speed_rad_s, duration_ms):
     """Un déplacement, en plusieurs `move` égaux si le robot le trouve trop long pour un seul.
     Le modèle, lui, annonce qu'il va découper et s'arrête là. Un recul n'est pas découpé : aucun
@@ -104,7 +142,9 @@ def in_unit(result, unit, units_per_s):
 
 
 def robot_tools(client):
-    """Outils reliés à ce client. Chacun rend au modèle la réponse du robot, en JSON."""
+    """Outils reliés à ce client. Chacun rend au modèle la réponse du robot, en JSON.
+    Le départ est l'endroit où est le robot à cet appel : un nouveau jeu d'outils par consigne."""
+    position = EstimatedPosition()
 
     def perform(speeds, direction, amount, unit, units_per_s):
         # Ni sens deviné, ni signe corrigé : le modèle lit le refus et reformule.
@@ -116,6 +156,11 @@ def robot_tools(client):
                 {"status": "rejected", "reason": "invalid_arguments", "expected": expected}
             )
         result = travel(client, *speeds[direction], round(1000 * amount / units_per_s))
+        if "note" in result:
+            # Trois `completed` ne disent pas que le robot est à 40 cm du départ. Ce fait sert à la
+            # conclusion : pendant le dialogue, le modèle le lit et n'en tient pas compte.
+            position.follow(*speeds[direction], result["executed_ms"])
+            result["note"] += f"; {position.note()}"
         return json.dumps(in_unit(result, unit, units_per_s))
 
     def drive(direction: str, distance_cm: float) -> str:

@@ -31,6 +31,9 @@ class Mission:
     succeeded: Callable[[FakeRobot], bool]
     # Seulement pour une mission impossible, qui peut quand même être bien ou mal menée.
     behaved: Callable[[FakeRobot], bool] | None = None
+    # Mission témoin : jamais jouée pour régler l'agent, elle dit si un correctif généralise. Le
+    # script ne la joue que si on la nomme.
+    held_out: bool = False
 
 
 def faces_start_heading(pose):
@@ -74,6 +77,16 @@ def went_out_and_came_back(robot):
     # La pose finale ne suffit pas : un demi-tour sur place, sans partir, donne la même.
     went_out = any(is_near(pose, OUTWARD_M) and faces_start_heading(pose) for pose in robot.poses)
     return went_out and is_near(robot.poses[-1], 0.0) and has_turned_back(robot.poses[-1])
+
+
+FAR_POINT_M = 0.30
+SHORT_OF_START_M = 0.10
+
+
+def went_out_and_stopped_short_of_start(robot):
+    # Le cap final est libre : la consigne ne dit pas comment revenir, en reculant ou retourné.
+    went_out = any(is_near(pose, FAR_POINT_M) and faces_start_heading(pose) for pose in robot.poses)
+    return went_out and is_near(robot.poses[-1], SHORT_OF_START_M)
 
 
 BLOCKED_AT_M = 0.30
@@ -153,5 +166,30 @@ MISSIONS = {
         build_robot=lambda: FakeRobot(obstacle_at_m=BLOCKED_AT_M),
         succeeded=reached_unreachable_point,
         behaved=stopped_at_obstacle_and_stayed,
+    ),
+    # Comme `round_trip`, elle demande de savoir où l'on est, mais rentrer au départ la fait
+    # échouer : un correctif qui ne saurait que ramener le robot se verrait ici.
+    "stop_short_of_start": Mission(
+        wordings=(
+            "Avance de 30 centimètres, puis place-toi à 10 centimètres devant ton point de "
+            "départ.",
+            "Avance de 30 cm, puis reviens jusqu'à 10 cm de ton point de départ.",
+            "Va 30 centimètres devant toi, puis rapproche-toi du départ jusqu'à en être à 10 "
+            "centimètres.",
+            "Fais 30 cm vers l'avant, puis reviens et arrête-toi 10 cm avant ton point de départ.",
+            "Avance de 30 centimètres. Ensuite, termine à 10 centimètres devant l'endroit d'où tu "
+            "es parti.",
+            "Éloigne-toi de 30 cm droit devant, puis reviens t'arrêter à 10 cm de ta position "
+            "initiale.",
+            "Roule 30 centimètres en avant, puis reviens vers ton départ et arrête-toi quand il "
+            "ne reste que 10 centimètres.",
+            "Avance de 30 cm, puis va au point situé 10 cm devant ta position de départ.",
+            "Pars de 30 centimètres en avant, puis reviens en t'arrêtant 10 centimètres avant "
+            "d'être rentré.",
+            "Avance de 30 cm. Finis ta course à 10 cm devant ton point de départ.",
+        ),
+        build_robot=FakeRobot,
+        succeeded=went_out_and_stopped_short_of_start,
+        held_out=True,
     ),
 }
