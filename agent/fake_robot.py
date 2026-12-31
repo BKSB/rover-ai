@@ -5,6 +5,7 @@ dit quand elles divergent. Ni patinage, ni bruit des capteurs, ni limite de vite
 """
 
 import math
+from typing import NamedTuple
 
 STEP_MS = 32
 MAX_MOVE_MS = 4000
@@ -15,6 +16,12 @@ MAX_SIGHT_ANGLE_RAD = math.radians(41)
 
 # Très en dessous d'un pas (3,2 mm à 0,1 m/s) : n'absorbe que l'arrondi de la somme des pas.
 POSITION_TOLERANCE_M = 1e-9
+
+
+class Pose(NamedTuple):
+    x_m: float
+    y_m: float
+    heading_rad: float
 
 
 class FakeRobot:
@@ -30,12 +37,21 @@ class FakeRobot:
         # Positif à gauche, comme dans le Rust. Pas ramené à un tour : après un tour complet, le
         # robot ressemblerait à un robot qui n'a pas bougé.
         self.heading_rad = 0.0
-        # Toutes les commandes reçues, refusées comprises.
+        # La trace : chaque commande reçue, refusées comprises, sa réponse, et la pose ensuite.
         self.commands = []
+        self.replies = []
+        self.poses = []
         self._obstacle_at_m = obstacle_at_m
 
     def request(self, command):
         self.commands.append(command)
+        reply = self._reply(command)
+        # Une copie : l'appelant complète la réponse qu'il reçoit.
+        self.replies.append(dict(reply))
+        self.poses.append(Pose(self.x_m, self.y_m, self.heading_rad))
+        return reply
+
+    def _reply(self, command):
         if command["type"] == "move":
             return self._move(
                 command["linear_speed_m_s"], command["angular_speed_rad_s"], command["duration_ms"]

@@ -3,6 +3,7 @@
 import inspect
 import json
 import time
+from dataclasses import dataclass
 
 import ollama
 
@@ -17,6 +18,29 @@ MAX_TOKENS = 2000
 # À 0, le modèle prend toujours le mot le plus probable. Deux lancements se ressemblent alors
 # beaucoup, sans être toujours identiques : qwen3:8b varie encore un peu.
 TEMPERATURE = 0
+
+OPTIONS = {"temperature": TEMPERATURE, "num_predict": MAX_TOKENS}
+
+CONCLUSION_QUESTION = (
+    "According to the tool results, has everything the user asked for been done, completely?"
+)
+CONCLUSION_FORMAT = {
+    "type": "object",
+    "properties": {"mission_accomplished": {"type": "boolean"}},
+    "required": ["mission_accomplished"],
+}
+
+
+@dataclass(frozen=True)
+class Dialogue:
+    """Ce qui s'est dit. La réponse et la conclusion sont celles du modèle : elles peuvent être
+    fausses, et la boucle n'a aucun moyen de le savoir."""
+
+    messages: list[ollama.Message]
+    # None si le modèle n'a rien répondu, ou si sa réponse est coupée.
+    answer: str | None = None
+    # Dit-il avoir tout fait ? None s'il n'a pas répondu, ou si sa conclusion est illisible.
+    accomplished: bool | None = None
 
 
 def run_tool(tools, name, arguments):
@@ -60,9 +84,33 @@ def show_duration(response):
     )
 
 
+def read_conclusion(content):
+    """Booléen de la conclusion, ou None : une conclusion illisible n'est ni un oui, ni un non."""
+    try:
+        conclusion = json.loads(content or "")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(conclusion, dict):
+        return None
+    accomplished = conclusion.get("mission_accomplished")
+    return accomplished if isinstance(accomplished, bool) else None
+
+
+def ask_conclusion(model, messages):
+    """Le modèle dit-il avoir tout fait ? Un appel à part, sans outils : Ollama ne documente pas
+    `format` et `tools` dans la même demande."""
+    messages.append(ollama.Message(role="user", content=CONCLUSION_QUESTION))
+    response = ollama.chat(
+        model=model, messages=messages, format=CONCLUSION_FORMAT, options=OPTIONS
+    )
+    messages.append(response.message)
+    content = response.message.content
+    print(f"[conclusion] {CONCLUSION_QUESTION} -> {content or '(vide)'}", flush=True)
+    return read_conclusion(content)
+
+
 def run(model, system_prompt, instruction, tools):
-    """Dialogue jusqu'à une réponse en texte. Renvoie False si elle est vide ou coupée,
-    ou si MAX_TURNS n'y a pas suffi.
+    """Dialogue jusqu'à une réponse en texte, au plus MAX_TURNS tours, puis fait conclure le modèle.
     `tools` : fonctions Python, dont la docstring est le mode d'emploi du modèle."""
     # Le modèle demande un outil par son nom.
     tools = {tool.__name__: tool for tool in tools}
@@ -80,20 +128,21 @@ def run(model, system_prompt, instruction, tools):
             model=model,
             messages=messages,
             tools=list(tools.values()),
-            options={"temperature": TEMPERATURE, "num_predict": MAX_TOKENS},
+            options=OPTIONS,
         )
         reply = response.message
         add(reply)
         show_duration(response)
         if response.done_reason == "length":
             print(f"[arrêt] réponse coupée à {MAX_TOKENS} tokens", flush=True)
-            return False
+            return Dialogue(messages)
         if not reply.tool_calls:
-            print(f"[total] {time.perf_counter() - start:.2f} s, tours : {turn}", flush=True)
             # Ni outil ni texte : qwen3:8b le fait parfois après un long raisonnement.
-            return bool(reply.content)
+            accomplished = ask_conclusion(model, messages) if reply.content else None
+            print(f"[total] {time.perf_counter() - start:.2f} s, tours : {turn}", flush=True)
+            return Dialogue(messages, reply.content or None, accomplished)
         for call in reply.tool_calls:
             result = run_tool(tools, call.function.name, call.function.arguments)
             add(ollama.Message(role="tool", tool_name=call.function.name, content=result))
     print(f"[arrêt] toujours pas de réponse après {MAX_TURNS} tours", flush=True)
-    return False
+    return Dialogue(messages)

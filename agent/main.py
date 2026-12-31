@@ -29,12 +29,12 @@ def main():
     print(f"[modèle] {model}")
     try:
         with RobotClient() as client:
-            answered = run(model, SYSTEM_PROMPT, instruction, robot_tools(client))
+            dialogue = run(model, SYSTEM_PROMPT, instruction, robot_tools(client))
     except RobotError as error:
         sys.exit(f"Robot : {error}")
     except (ConnectionError, ollama.ResponseError) as error:
         sys.exit(f"Ollama : {error}")
-    sys.exit(0 if answered else 1)
+    sys.exit(0 if dialogue.answer else 1)
 
 
 if __name__ == "__main__":
